@@ -39,11 +39,7 @@ gradlew.bat assembleDebug
 gradlew.bat assembleRelease
 ```
 
-构建产物输出到 `apk/` 目录（`SSHbox-debug.apk` / `SSHbox-release.apk`），也可直接使用仓库内的一键脚本：
-
-```bash
-build-apk.bat
-```
+构建产物输出到 `apk/` 目录（`SSHbox-debug.apk` / `SSHbox-release.apk`）
 
 Release 签名：读取根目录 `keystore.properties`；缺失时自动回退到 Debug 签名，便于新环境直接出包。
 
