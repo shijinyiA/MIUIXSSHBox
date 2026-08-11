@@ -1,0 +1,31 @@
+# Gradle and Android Studio
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.ap_
+*.aab
+build-apk.bat
+.miuix-src
+
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets / keys accidentally dropped in tree
+*.pem
+*.ppk
+secrets/
+
+# Release signing material — back these up outside the repo, they cannot be regenerated
+keystore.properties
+signing/
+*.jks
+*.keystore
