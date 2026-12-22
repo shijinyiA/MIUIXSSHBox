@@ -49,6 +49,7 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
@@ -484,7 +485,10 @@ fun UsageBar(
         Spacer(Modifier.height(6.dp))
         LinearProgressIndicator(
             progress = { animatedPercent },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
+            colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                foregroundColor = usageColor(animatedPercent)
+            )
         )
         Spacer(Modifier.height(4.dp))
         Text(
