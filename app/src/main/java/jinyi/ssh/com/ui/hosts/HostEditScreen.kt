@@ -1,6 +1,8 @@
 package jinyi.ssh.com.ui.hosts
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -8,9 +10,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,11 +25,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jinyi.ssh.com.data.AppContainer
 import jinyi.ssh.com.data.model.AuthType
@@ -41,12 +52,16 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.Computer
 import top.yukonga.miuix.kmp.icon.symbol.Hide
+import top.yukonga.miuix.kmp.icon.symbol.Key
+import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.Show
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -79,6 +94,9 @@ fun HostEditScreen(
     val scope = rememberCoroutineScope()
 
     val backIcon = remember { MiuixIcons.Symbol.ChevronBackward.toImageVector() }
+    val okIcon = remember { MiuixIcons.Symbol.Ok.toImageVector() }
+    val computerIcon = remember { MiuixIcons.Symbol.Computer.toImageVector() }
+    val keyIcon = remember { MiuixIcons.Symbol.Key.toImageVector() }
     val hideIcon = remember { MiuixIcons.Symbol.Hide.toImageVector() }
     val showIcon = remember { MiuixIcons.Symbol.Show.toImageVector() }
 
@@ -99,88 +117,198 @@ fun HostEditScreen(
         }
     }
 
+    // Automatically select the first key when switching to private-key auth so the dropdown
+    // never displays a key while leaving selectedKeyId null.
+    LaunchedEffect(authIndex, keys) {
+        if (authIndex == 1 && selectedKeyId == null && keys.isNotEmpty()) {
+            selectedKeyId = keys.first().id
+        }
+    }
+
+    fun submitSave() {
+        if (saving) return
+        val trimmedHost = host.trim()
+        val trimmedUser = username.trim()
+        val trimmedName = name.trim()
+        val trimmedNote = note.trim()
+        val parsedPort = port.toIntOrNull()
+        when {
+            trimmedHost.isBlank() || trimmedUser.isBlank() -> error = "请填写主机地址与用户名"
+            parsedPort == null || parsedPort !in 1..65535 -> error = "端口需在 1 ~ 65535 之间"
+            authIndex == 1 && selectedKeyId == null -> error = "请先选择私钥"
+            else -> {
+                error = null
+                saving = true
+                scope.launch {
+                    try {
+                        container.hostRepository.save(
+                            HostProfile(
+                                id = hostId ?: 0L,
+                                name = trimmedName.ifBlank { trimmedHost },
+                                host = trimmedHost,
+                                port = parsedPort,
+                                username = trimmedUser,
+                                authType = if (authIndex == 0) {
+                                    AuthType.PASSWORD
+                                } else {
+                                    AuthType.PRIVATE_KEY
+                                },
+                                password = password.ifBlank { null },
+                                keyId = selectedKeyId,
+                                note = trimmedNote
+                            )
+                        )
+                        onSaved()
+                    } catch (t: Throwable) {
+                        error = t.message ?: "保存失败"
+                        saving = false
+                    }
+                }
+            }
+        }
+    }
+
     AppScreenScaffold(
         title = if (hostId == null) "添加主机" else "编辑主机",
         navigationIcon = {
             AppBarIconButton(onClick = onBack) {
                 Icon(backIcon, contentDescription = "返回")
             }
+        },
+        actions = {
+            AppBarIconButton(onClick = { submitSave() }) {
+                Icon(okIcon, contentDescription = "保存")
+            }
         }
     ) { padding, scrollBehavior ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxHeight()
+                .imePadding()
                 .pageScrollModifiers(showTopAppBar = true, topAppBarScrollBehavior = scrollBehavior)
                 .padding(horizontal = 12.dp),
             contentPadding = padding,
             overscrollEffect = null,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item { SmallTitle(text = "连接信息", insideMargin = SectionMargin) }
+            item {
+                ConnectionPreviewCard(
+                    name = name,
+                    host = host,
+                    port = port,
+                    username = username,
+                    isKeyAuth = authIndex == 1,
+                    computerIcon = computerIcon
+                )
+            }
+
+            item { SmallTitle(text = "服务器地址", insideMargin = SectionMargin) }
             item {
                 AppCard {
                     Column(modifier = Modifier.padding(16.dp)) {
+                        FieldLabel(label = "显示名称", hint = "选填，留空同主机地址")
                         TextField(
                             value = name,
                             onValueChange = { name = it },
-                            label = "显示名称",
+                            label = "例如：香港轻量云 / 家庭 NAS",
                             useLabelAsPlaceholder = true,
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(Modifier.height(12.dp))
-                        TextField(
-                            value = host,
-                            onValueChange = { host = it },
-                            label = "主机地址",
-                            useLabelAsPlaceholder = true,
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Row {
-                            TextField(
-                                value = port,
-                                onValueChange = { port = it.filter { ch -> ch.isDigit() }.take(5) },
-                                label = "端口",
-                                useLabelAsPlaceholder = true,
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.width(120.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            TextField(
-                                value = username,
-                                onValueChange = { username = it },
-                                label = "用户名",
-                                useLabelAsPlaceholder = true,
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
+                        Spacer(Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                FieldLabel(label = "主机地址", required = true)
+                                TextField(
+                                    value = host,
+                                    onValueChange = {
+                                        host = it
+                                        error = null
+                                    },
+                                    label = "IP 或域名",
+                                    useLabelAsPlaceholder = true,
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Uri,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Column(modifier = Modifier.width(100.dp)) {
+                                FieldLabel(label = "端口", required = true)
+                                TextField(
+                                    value = port,
+                                    onValueChange = {
+                                        port = it.filter { ch -> ch.isDigit() }.take(5)
+                                        error = null
+                                    },
+                                    label = "22",
+                                    useLabelAsPlaceholder = true,
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            item { SmallTitle(text = "身份认证", insideMargin = SectionMargin) }
+            item { SmallTitle(text = "登录凭据", insideMargin = SectionMargin) }
             item {
                 AppCard {
                     Column {
-                        AppDropdownPreference(
-                            title = "认证方式",
-                            items = AUTH_OPTIONS,
-                            selectedIndex = authIndex,
-                            onSelectedIndexChange = { authIndex = it }
-                        )
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            FieldLabel(label = "用户名", required = true)
+                            TextField(
+                                value = username,
+                                onValueChange = {
+                                    username = it
+                                    error = null
+                                },
+                                label = "root",
+                                useLabelAsPlaceholder = true,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Ascii,
+                                    imeAction = ImeAction.Next
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            FieldLabel(label = "认证方式")
+                            TabRowWithContour(
+                                tabs = AUTH_OPTIONS,
+                                selectedTabIndex = authIndex,
+                                onTabSelected = { idx ->
+                                    authIndex = idx
+                                    error = null
+                                    if (idx == 1 && selectedKeyId == null) {
+                                        selectedKeyId = keys.firstOrNull()?.id
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         HorizontalDivider()
                         FoldUnder(visible = authIndex == 0, settled = settled) {
                             Column(modifier = Modifier.padding(16.dp)) {
+                                FieldLabel(label = "登录密码", hint = "可留空")
                                 TextField(
                                     value = password,
                                     onValueChange = { password = it },
-                                    label = "密码",
+                                    label = "输入 SSH 登录密码",
                                     useLabelAsPlaceholder = true,
                                     singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        imeAction = ImeAction.Done
+                                    ),
                                     visualTransformation = if (showPassword) {
                                         VisualTransformation.None
                                     } else {
@@ -199,32 +327,58 @@ fun HostEditScreen(
                             }
                         }
                         FoldUnder(visible = authIndex == 1, settled = settled) {
-                            val keyNames = keys.map { it.name }
-                            val selectedIndex = keys.indexOfFirst { it.id == selectedKeyId }.coerceAtLeast(0)
-                            AppDropdownPreference(
-                                title = "选择密钥",
-                                items = if (keyNames.isEmpty()) listOf("暂无可用密钥") else keyNames,
-                                selectedIndex = selectedIndex,
-                                enabled = keys.isNotEmpty(),
-                                summary = if (keys.isEmpty()) "请先在密钥页生成或导入" else null,
-                                onSelectedIndexChange = { idx ->
-                                    selectedKeyId = keys.getOrNull(idx)?.id
+                            if (keys.isEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = keyIcon,
+                                        contentDescription = null,
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "暂无可用私钥，请先前往「密钥」页生成或导入",
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    )
                                 }
-                            )
+                            } else {
+                                val keyNames = keys.map { it.name }
+                                val selectedIndex = keys.indexOfFirst { it.id == selectedKeyId }.coerceAtLeast(0)
+                                AppDropdownPreference(
+                                    title = "选择私钥",
+                                    items = keyNames,
+                                    selectedIndex = selectedIndex,
+                                    summary = keys.getOrNull(selectedIndex)?.fingerprint?.takeIf { it.isNotBlank() },
+                                    onSelectedIndexChange = { idx ->
+                                        selectedKeyId = keys.getOrNull(idx)?.id
+                                        error = null
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            item { SmallTitle(text = "备注", insideMargin = SectionMargin) }
+            item { SmallTitle(text = "备注信息", insideMargin = SectionMargin) }
             item {
                 AppCard {
                     Column(modifier = Modifier.padding(16.dp)) {
+                        FieldLabel(label = "备注", hint = "选填")
                         TextField(
                             value = note,
                             onValueChange = { note = it },
-                            label = "用途、机房、到期时间...",
+                            label = "用途、机房位置、到期时间...",
                             useLabelAsPlaceholder = true,
+                            singleLine = false,
+                            minLines = 2,
+                            maxLines = 4,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -233,11 +387,21 @@ fun HostEditScreen(
 
             error?.let { message ->
                 item {
-                    Text(
-                        text = message,
-                        color = MiuixTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                MiuixTheme.colorScheme.error.copy(alpha = 0.12f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = message,
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.error
+                        )
+                    }
                 }
             }
 
@@ -251,52 +415,131 @@ fun HostEditScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     TextButton(
-                        text = if (saving) "保存中..." else "保存",
+                        text = if (saving) "保存中..." else "保存配置",
                         colors = ButtonDefaults.textButtonColorsPrimary(),
                         enabled = !saving,
-                        onClick = {
-                            val parsedPort = port.toIntOrNull()
-                            when {
-                                host.isBlank() || username.isBlank() -> error = "请填写主机与用户名"
-                                parsedPort == null || parsedPort !in 1..65535 -> error = "端口需在 1 ~ 65535 之间"
-                                authIndex == 1 && selectedKeyId == null -> error = "请选择私钥"
-                                else -> {
-                                    error = null
-                                    saving = true
-                                    scope.launch {
-                                        try {
-                                            container.hostRepository.save(
-                                                HostProfile(
-                                                    id = hostId ?: 0L,
-                                                    name = name.ifBlank { host },
-                                                    host = host,
-                                                    port = parsedPort,
-                                                    username = username,
-                                                    authType = if (authIndex == 0) {
-                                                        AuthType.PASSWORD
-                                                    } else {
-                                                        AuthType.PRIVATE_KEY
-                                                    },
-                                                    password = password.ifBlank { null },
-                                                    keyId = selectedKeyId,
-                                                    note = note
-                                                )
-                                            )
-                                            onSaved()
-                                        } catch (t: Throwable) {
-                                            error = t.message ?: "保存失败"
-                                            saving = false
-                                        }
-                                    }
-                                }
-                            }
-                        },
+                        onClick = { submitSave() },
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
 
             item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionPreviewCard(
+    name: String,
+    host: String,
+    port: String,
+    username: String,
+    isKeyAuth: Boolean,
+    computerIcon: androidx.compose.ui.graphics.vector.ImageVector
+) {
+    val trimmedHost = host.trim()
+    val trimmedUser = username.trim()
+    val displayTitle = name.trim().ifBlank { trimmedHost.ifBlank { "未命名主机" } }
+    val targetHost = trimmedHost.ifBlank { "host" }
+    val targetUser = trimmedUser.ifBlank { "root" }
+    val portSuffix = if (port.isNotBlank() && port != "22") " -p $port" else ""
+    val sshCommand = "ssh $targetUser@$targetHost$portSuffix"
+
+    AppCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(
+                        MiuixTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        RoundedCornerShape(12.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = computerIcon,
+                    contentDescription = null,
+                    tint = MiuixTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = displayTitle,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = sshCommand,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .background(
+                        MiuixTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (isKeyAuth) "密钥" else "密码",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldLabel(
+    label: String,
+    required: Boolean = false,
+    hint: String? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface
+        )
+        if (required) {
+            Text(
+                text = " *",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.error
+            )
+        }
+        if (hint != null) {
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = hint,
+                fontSize = 11.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+            )
         }
     }
 }

@@ -3,23 +3,35 @@ package jinyi.ssh.com.ui.settings
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import jinyi.ssh.com.BuildConfig
 import jinyi.ssh.com.data.model.AppearancePreferences
 import jinyi.ssh.com.data.model.BottomBarStyle
@@ -32,6 +44,9 @@ import jinyi.ssh.com.theme.MODE_MONET_SYSTEM
 import jinyi.ssh.com.theme.MODE_SYSTEM
 import jinyi.ssh.com.ui.component.animation.FoldUnder
 import jinyi.ssh.com.ui.shell.AppCard
+import jinyi.ssh.com.ui.shell.AppDialog
+import jinyi.ssh.com.ui.shell.AppDialogButton
+import jinyi.ssh.com.ui.shell.AppDialogButtonRole
 import jinyi.ssh.com.ui.shell.AppDropdownPreference
 import jinyi.ssh.com.ui.shell.AppScreenScaffold
 import jinyi.ssh.com.ui.shell.InfoRow
@@ -90,20 +105,33 @@ private val OPEN_SOURCE = listOf(
     Credit("HyperMusicCover", "OS4 玻璃、液态玻璃与动画设计参考", "https://github.com/zyl6932/HyperMusicCover"),
     Credit("HyperCeiler", "悬浮胶囊与底栏交互设计参考", "https://github.com/ReChronoRain/HyperCeiler"),
     Credit("sshj", "SSH / SFTP 协议实现", "https://github.com/hierynomus/sshj"),
+    Credit("ed25519-java", "Ed25519 密钥与签名支持", "https://github.com/str4d/ed25519-java"),
     Credit("Bouncy Castle", "密钥生成与加解密", "https://github.com/bcgit/bc-java"),
     Credit("Coil", "壁纸图片加载", "https://github.com/coil-kt/coil"),
     Credit("Jetpack Compose", "界面框架", "https://developer.android.com/jetpack/compose")
 )
+
+private const val LICENSE_SUMMARY = "MIT + NO CLAUDE License (MITNC-1.0)"
+private const val LICENSE_GITHUB_URL = "https://github.com/shijinyiA/MIUIXSSHBox/blob/main/License"
 
 @Composable
 fun AppearanceSettingsScreen(
     appearanceVm: AppearanceViewModel,
     preferences: AppearancePreferences
 ) {
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val skin = LocalAppSkin.current
     val os4Ui = LocalOs4Ui.current
     val os4Supported = remember { isRuntimeShaderSupported() }
+    var showLicenseDialog by remember { mutableStateOf(false) }
+    val licenseText = remember(context) {
+        runCatching {
+            context.assets.open("LICENSE").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrElse {
+            LICENSE_SUMMARY
+        }
+    }
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -113,7 +141,54 @@ fun AppearanceSettingsScreen(
     AppScreenScaffold(
         title = "设置",
         subtitle = "外观、动效与项目信息",
-        applyBottomInset = false
+        applyBottomInset = false,
+        dialogs = {
+            AppDialog(
+                show = showLicenseDialog,
+                title = "开源许可",
+                summary = LICENSE_SUMMARY,
+                onDismissRequest = { showLicenseDialog = false }
+            ) {
+                Column {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .background(
+                                MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp)
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = licenseText,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                color = MiuixTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        AppDialogButton(
+                            text = "GitHub 查看",
+                            onClick = { uriHandler.openUri(LICENSE_GITHUB_URL) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        AppDialogButton(
+                            text = "关闭",
+                            role = AppDialogButtonRole.Primary,
+                            onClick = { showLicenseDialog = false },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
     ) { padding, scrollBehavior ->
         LazyColumn(
             modifier = Modifier
@@ -238,19 +313,27 @@ fun AppearanceSettingsScreen(
                 }
             }
 
-            item { SmallTitle(text = "界面", insideMargin = SectionMargin) }
+            item { SmallTitle(text = "关于", insideMargin = SectionMargin) }
             item {
                 AppCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        InfoRow(title = "应用", value = "SSHbox")
-                        InfoRow(
-                            title = "版本",
-                            value = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
-                        )
-                        InfoRow(
-                            title = "设计语言",
-                            value = if (os4Ui) "Miuix · HyperOS 4 玻璃" else "Miuix · HyperOS 3 经典",
-                            bottomPadding = 0.dp
+                    Column {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            InfoRow(title = "应用", value = "SSHbox")
+                            InfoRow(
+                                title = "版本",
+                                value = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                            )
+                            InfoRow(
+                                title = "设计语言",
+                                value = if (os4Ui) "Miuix · HyperOS 4 玻璃" else "Miuix · HyperOS 3 经典",
+                                bottomPadding = 0.dp
+                            )
+                        }
+                        HorizontalDivider()
+                        ArrowPreference(
+                            title = "开源许可",
+                            summary = LICENSE_SUMMARY,
+                            onClick = { showLicenseDialog = true }
                         )
                     }
                 }
