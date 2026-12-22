@@ -1,0 +1,164 @@
+name: Build and Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.1.0)'
+        required: true
+        default: 'v1.1.0'
+      release_name:
+        description: 'Release title (leave empty to keep draft title or use "版本 <version>")'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark as pre-release'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      # Accepts Android SDK licences so AGP can auto-install compileSdk 37.2 / build-tools 37.0.0.
+      # Only request platform-tools because the action's default list includes the removed "tools"
+      # package, which sdkmanager 16+ rejects.
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure optional release signing
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${SIGNING_KEYSTORE_BASE64:-}" ] && [ -n "${SIGNING_STORE_PASSWORD:-}" ] && [ -n "${SIGNING_KEY_ALIAS:-}" ] && [ -n "${SIGNING_KEY_PASSWORD:-}" ]; then
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 -d > release-keystore.jks
+            printf 'storeFile=release-keystore.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$SIGNING_STORE_PASSWORD" "$SIGNING_KEY_ALIAS" "$SIGNING_KEY_PASSWORD" > keystore.properties
+            echo "Configured custom release signing keystore from GitHub Secrets."
+          else
+            echo "Signing secrets not configured; using default debug fallback signing."
+          fi
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Assemble release APK
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon assembleRelease
+          test -f apk/SSHbox-release.apk
+          ls -lh apk/SSHbox-release.apk
+          sha256sum apk/SSHbox-release.apk
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SSHbox-release-apk
+          path: apk/SSHbox-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_RELEASE_NAME: ${{ inputs.release_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::Release tag is empty."
+            exit 1
+          fi
+
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > releases.json
+
+          PUBLISHED_ID=$(jq -r --arg tag "$TAG" '([.[] | select(.draft == false and .tag_name == $tag)][0] // {}) | .id // ""' releases.json)
+          if [ -n "$PUBLISHED_ID" ]; then
+            echo "Updating existing published release $TAG (id=$PUBLISHED_ID)."
+            gh release upload "$TAG" apk/SSHbox-release.apk --repo "$GITHUB_REPOSITORY" --clobber
+            exit 0
+          fi
+
+          DRAFT_ID=$(jq -r --arg tag "$TAG" '([.[] | select(.draft == true and .tag_name == $tag)][0] // {}) | .id // ""' releases.json)
+          DRAFT_NAME=$(jq -r --arg tag "$TAG" '([.[] | select(.draft == true and .tag_name == $tag)][0] // {}) | .name // ""' releases.json)
+          jq -r --arg tag "$TAG" '([.[] | select(.draft == true and .tag_name == $tag)][0] // {}) | .body // ""' releases.json > notes.md
+
+          if [ -n "${INPUT_RELEASE_NAME:-}" ]; then
+            TITLE="$INPUT_RELEASE_NAME"
+          elif [ -n "$DRAFT_NAME" ]; then
+            TITLE="$DRAFT_NAME"
+          else
+            TITLE="版本 ${TAG#v}"
+          fi
+
+          TAG_EXISTS=0
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            TAG_EXISTS=1
+          fi
+
+          if [ -z "$(tr -d '[:space:]' < notes.md)" ] && [ "$TAG_EXISTS" -eq 1 ]; then
+            git tag -l --format='%(contents)' "$TAG" > notes.md
+          fi
+
+          if [ -n "$DRAFT_ID" ]; then
+            echo "Absorbing existing draft release id=$DRAFT_ID for tag $TAG."
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID"
+          fi
+
+          ARGS=(release create "$TAG" apk/SSHbox-release.apk --repo "$GITHUB_REPOSITORY" --title "$TITLE")
+          if [ -n "$(tr -d '[:space:]' < notes.md)" ]; then
+            ARGS+=(--notes-file notes.md)
+          else
+            ARGS+=(--generate-notes)
+          fi
+          if [ "$TAG_EXISTS" -eq 0 ]; then
+            ARGS+=(--target "$GITHUB_SHA")
+          fi
+          if [ "${INPUT_PRERELEASE:-false}" = "true" ]; then
+            ARGS+=(--prerelease)
+          else
+            ARGS+=(--latest)
+          fi
+
+          gh "${ARGS[@]}"
