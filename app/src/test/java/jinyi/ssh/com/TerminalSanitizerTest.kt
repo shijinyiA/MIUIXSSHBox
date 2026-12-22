@@ -41,4 +41,17 @@ class TerminalSanitizerTest {
         assertEquals("/", SshSessionManager.parentRemotePath("/"))
         assertEquals(".", SshSessionManager.parentRemotePath("sub"))
     }
+
+    @Test
+    fun clearScreenSequenceResetsOutput() {
+        var out = SshSessionManager.appendTerminal("", "old line\nroot@box:~# clear\n")
+        out = SshSessionManager.appendTerminal(out, "\u001B[H\u001B[2J\u001B[3Jroot@box:~# ")
+        assertEquals("root@box:~# ", out)
+    }
+
+    @Test
+    fun loginBannerIsTrimmedOncePromptAppears() {
+        assertEquals(null, SshSessionManager.trimLoginBanner("Welcome to Ubuntu\nLast login: x\n"))
+        assertEquals("root@box:~# ", SshSessionManager.trimLoginBanner("Welcome\n\nLast login: x\nroot@box:~# "))
+    }
 }

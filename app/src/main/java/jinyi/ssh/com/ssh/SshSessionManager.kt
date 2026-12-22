@@ -182,13 +182,23 @@ class SshSessionManager(
             val buffer = CharArray(4096)
             val pending = StringBuilder()
             var lastFlush = 0L
+            var bannerPending = true
 
             fun flush() {
                 if (pending.isEmpty()) return
                 val chunk = pending.toString()
                 pending.setLength(0)
                 lastFlush = System.currentTimeMillis()
-                _state.update { it.copy(output = appendTerminal(it.output, chunk)) }
+                _state.update {
+                    var merged = appendTerminal(it.output, chunk)
+                    if (bannerPending) {
+                        trimLoginBanner(merged)?.let { trimmed ->
+                            merged = trimmed
+                            bannerPending = false
+                        }
+                    }
+                    it.copy(output = merged)
+                }
             }
 
             try {
@@ -473,6 +483,21 @@ class SshSessionManager(
         // update, so the buffer has to stay small enough to measure within a frame.
         internal const val MAX_OUTPUT = 24_000
 
+        /** Internal marker (form feed) standing in for ESC[2J / ESC c after sanitizing. */
+        internal const val CLEAR_SCREEN = '\u000C'
+
+        /**
+         * Once the shell prints its first prompt, drop the MOTD / "Last login" banner above it so
+         * the terminal opens with `root@host:~#` on the very first line. Returns null until then.
+         */
+        internal fun trimLoginBanner(output: String): String? {
+            val lastLine = output.substringAfterLast('\n').trimEnd()
+            val looksLikePrompt = lastLine.isNotEmpty() &&
+                lastLine.length <= 200 &&
+                (lastLine.endsWith("#") || lastLine.endsWith("$") || lastLine.endsWith(">") || lastLine.endsWith("%"))
+            return if (looksLikePrompt) output.substringAfterLast('\n') else null
+        }
+
         internal fun sanitizeFilename(raw: String): String {
             val cleaned = raw.substringAfterLast('/').substringAfterLast('\\').trim()
             return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "upload.bin" else cleaned
@@ -513,6 +538,7 @@ class SshSessionManager(
                             sb.deleteCharAt(sb.length - 1)
                         }
                     }
+                    CLEAR_SCREEN -> sb.setLength(0)
                     else -> sb.append(c)
                 }
                 i++
@@ -536,11 +562,27 @@ class SshSessionManager(
                         '[' -> {
                             // CSI sequence: ESC [ ... [@-~]
                             i++
+                            val paramStart = i
+                            var final = ' '
                             while (i < input.length) {
                                 val ch = input[i]
                                 i++
-                                if (ch in '@'..'~') break
+                                if (ch in '@'..'~') {
+                                    final = ch
+                                    break
+                                }
                             }
+                            // `clear` / Ctrl+L emit ESC[2J (and often ESC[3J); keep that as a
+                            // clear-screen marker so the prompt jumps back to the top.
+                            if (final == 'J') {
+                                val params = input.substring(paramStart, (i - 1).coerceAtLeast(paramStart))
+                                if (params == "2" || params == "3") out.append(CLEAR_SCREEN)
+                            }
+                        }
+                        'c' -> {
+                            // RIS (full reset) also clears the screen.
+                            out.append(CLEAR_SCREEN)
+                            i++
                         }
                         ']' -> {
                             // OSC sequence: ESC ] ... (BEL or ST = ESC \)
