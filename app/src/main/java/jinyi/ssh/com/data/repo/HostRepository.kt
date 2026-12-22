@@ -24,7 +24,7 @@ class HostRepository(
         val existing = if (profile.id != 0L) dao.getById(profile.id) else null
         val passwordKey = when {
             profile.authType == AuthType.PASSWORD && !profile.password.isNullOrEmpty() -> {
-                secrets.putSecret(profile.password!!, existing?.passwordSecretKey)
+                secrets.putSecret(profile.password, existing?.passwordSecretKey)
             }
             profile.authType != AuthType.PASSWORD -> {
                 secrets.removeSecret(existing?.passwordSecretKey)
@@ -32,17 +32,18 @@ class HostRepository(
             }
             else -> existing?.passwordSecretKey
         }
+        val cleanHost = profile.host.trim()
         val entity = HostEntity(
             id = profile.id,
-            name = profile.name.ifBlank { profile.host },
-            host = profile.host.trim(),
+            name = profile.name.trim().ifBlank { cleanHost },
+            host = cleanHost,
             port = profile.port.coerceIn(1, 65535),
             username = profile.username.trim(),
             authType = profile.authType.name,
             passwordSecretKey = passwordKey,
             keyId = if (profile.authType == AuthType.PRIVATE_KEY) profile.keyId else null,
-            note = profile.note,
-            lastConnectedAt = profile.lastConnectedAt
+            note = profile.note.trim(),
+            lastConnectedAt = profile.lastConnectedAt ?: existing?.lastConnectedAt
         )
         return if (entity.id == 0L) {
             dao.upsert(entity)

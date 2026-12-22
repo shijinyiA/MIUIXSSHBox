@@ -1,13 +1,17 @@
 package jinyi.ssh.com.ssh
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import jinyi.ssh.com.data.repo.HostRepository
 import jinyi.ssh.com.data.repo.KeyRepository
 import jinyi.ssh.com.data.secure.SecretStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.connection.channel.direct.Session
@@ -26,6 +32,7 @@ import net.schmizz.sshj.sftp.RemoteResourceInfo
 import net.schmizz.sshj.sftp.SFTPClient
 import java.io.File
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -61,16 +68,23 @@ class SshSessionManager(
     @Suppress("unused") private val secretStore: SecretStore
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleMutex = Mutex()
     private val _state = MutableStateFlow(TerminalSessionState())
     val state: StateFlow<TerminalSessionState> = _state.asStateFlow()
 
+    @Volatile
     private var client: SSHClient? = null
+    @Volatile
     private var shellSession: Session? = null
+    @Volatile
     private var shell: Session.Shell? = null
+    @Volatile
     private var stdin: OutputStream? = null
     private var readerJob: Job? = null
+    private var connectJob: Job? = null
     private val running = AtomicBoolean(false)
 
+    @Volatile
     private var sftp: SFTPClient? = null
     private val _sftpEntries = MutableStateFlow<List<SftpEntry>>(emptyList())
     val sftpEntries: StateFlow<List<SftpEntry>> = _sftpEntries.asStateFlow()
@@ -81,59 +95,81 @@ class SshSessionManager(
     private val _sftpTransfer = MutableStateFlow<SftpTransfer?>(null)
     val sftpTransfer: StateFlow<SftpTransfer?> = _sftpTransfer.asStateFlow()
 
+    /** Connects only if not already connected or connecting to [hostId]. */
+    fun connectIfNeeded(hostId: Long) {
+        val current = _state.value
+        if (current.hostId == hostId && (current.connected || current.connecting)) return
+        connect(hostId)
+    }
+
     fun connect(hostId: Long) {
-        if (running.get()) disconnect()
-        scope.launch {
-            _state.update {
-                it.copy(
+        connectJob?.cancel()
+        connectJob = scope.launch {
+            lifecycleMutex.withLock {
+                cleanupLocked()
+                _state.value = TerminalSessionState(
                     hostId = hostId,
+                    title = "连接中...",
                     connecting = true,
                     connected = false,
                     error = null,
                     output = "正在连接...\n"
                 )
-            }
-            try {
-                val profile = hostRepository.getHost(hostId, includeSecrets = true)
-                    ?: error("主机不存在")
-                val ssh = openSshClient(profile, keyRepository)
+                try {
+                    val profile = hostRepository.getHost(hostId, includeSecrets = true)
+                        ?: error("主机不存在")
+                    val ssh = openSshClient(profile, keyRepository)
+                    if (!isActive) {
+                        runCatching { ssh.disconnect() }
+                        runCatching { ssh.close() }
+                        return@withLock
+                    }
 
-                val session = ssh.startSession()
-                session.allocateDefaultPTY()
-                val shellChannel = session.startShell()
-                client = ssh
-                shellSession = session
-                shell = shellChannel
-                stdin = shellChannel.outputStream
-                running.set(true)
+                    val session = ssh.startSession()
+                    session.allocateDefaultPTY()
+                    val shellChannel = session.startShell()
+                    client = ssh
+                    shellSession = session
+                    shell = shellChannel
+                    stdin = shellChannel.outputStream
+                    running.set(true)
 
-                hostRepository.touchConnected(hostId)
-                runCatching {
-                    ContextCompat.startForegroundService(
-                        context,
-                        Intent(context, SshSessionService::class.java)
-                    )
-                }
-                _state.update {
-                    it.copy(
-                        title = profile.name.ifBlank { "${profile.username}@${profile.host}" },
-                        connecting = false,
-                        connected = true,
-                        error = null,
-                        output = it.output + "已连接 ${profile.username}@${profile.host}:${profile.port}\n"
-                    )
-                }
-                startReader(shellChannel.inputStream)
-                // Prepare SFTP lazily later
-            } catch (t: Throwable) {
-                cleanup()
-                _state.update {
-                    it.copy(
-                        connecting = false,
-                        connected = false,
-                        error = t.message ?: "连接失败",
-                        output = it.output + "\n错误: ${t.message}\n"
-                    )
+                    hostRepository.touchConnected(hostId)
+                    val displayTitle = profile.name.ifBlank { "${profile.username}@${profile.host}" }
+                    runCatching {
+                        ContextCompat.startForegroundService(
+                            context,
+                            Intent(context, SshSessionService::class.java).apply {
+                                putExtra(SshSessionService.EXTRA_SESSION_TITLE, displayTitle)
+                            }
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            title = displayTitle,
+                            connecting = false,
+                            connected = true,
+                            error = null,
+                            output = appendTerminal(
+                                it.output,
+                                "已连接 ${profile.username}@${profile.host}:${profile.port}\n"
+                            )
+                        )
+                    }
+                    startReader(shellChannel.inputStream)
+                } catch (e: CancellationException) {
+                    cleanupLocked()
+                    throw e
+                } catch (t: Throwable) {
+                    cleanupLocked()
+                    _state.update {
+                        it.copy(
+                            connecting = false,
+                            connected = false,
+                            error = t.message ?: "连接失败",
+                            output = appendTerminal(it.output, "\n错误: ${t.message}\n")
+                        )
+                    }
                 }
             }
         }
@@ -142,7 +178,8 @@ class SshSessionManager(
     private fun startReader(input: InputStream) {
         readerJob?.cancel()
         readerJob = scope.launch {
-            val buffer = ByteArray(4096)
+            val reader = InputStreamReader(input, Charsets.UTF_8)
+            val buffer = CharArray(4096)
             val pending = StringBuilder()
             var lastFlush = 0L
 
@@ -154,23 +191,35 @@ class SshSessionManager(
                 _state.update { it.copy(output = appendTerminal(it.output, chunk)) }
             }
 
-            while (isActive && running.get()) {
-                val read = try {
-                    input.read(buffer)
-                } catch (_: Exception) {
-                    -1
+            try {
+                while (isActive && running.get()) {
+                    val read = try {
+                        reader.read(buffer)
+                    } catch (_: Exception) {
+                        -1
+                    }
+                    if (read < 0) break
+                    if (read == 0) continue
+                    pending.appendRange(buffer, 0, read)
+                    if (!reader.ready() || System.currentTimeMillis() - lastFlush >= FLUSH_INTERVAL_MS) {
+                        flush()
+                    }
                 }
-                if (read < 0) break
-                if (read == 0) continue
-                pending.append(String(buffer, 0, read, Charsets.UTF_8))
-                // A command like `yum update` delivers hundreds of small chunks; re-laying out the
-                // whole scrollback for each one is what makes the terminal stutter.
-                if (input.available() == 0 || System.currentTimeMillis() - lastFlush >= FLUSH_INTERVAL_MS) {
-                    flush()
+            } finally {
+                flush()
+                if (running.get()) {
+                    lifecycleMutex.withLock {
+                        cleanupLocked()
+                    }
+                    _state.update {
+                        it.copy(
+                            connected = false,
+                            connecting = false,
+                            output = appendTerminal(it.output, "\n[连接已关闭]\n")
+                        )
+                    }
                 }
             }
-            flush()
-            _state.update { it.copy(connected = false, connecting = false) }
         }
     }
 
@@ -197,15 +246,29 @@ class SshSessionManager(
         }
     }
 
-    fun disconnect() {
+    fun resizePty(cols: Int, rows: Int) {
+        val safeCols = cols.coerceIn(20, 300)
+        val safeRows = rows.coerceIn(8, 120)
         scope.launch {
-            cleanup()
-            _state.update {
-                it.copy(
-                    connected = false,
-                    connecting = false,
-                    output = it.output + "\n[已断开]\n"
-                )
+            runCatching {
+                shell?.changeWindowDimensions(safeCols, safeRows, 0, 0)
+            }
+        }
+    }
+
+    fun disconnect() {
+        connectJob?.cancel()
+        connectJob = null
+        scope.launch {
+            lifecycleMutex.withLock {
+                cleanupLocked()
+                _state.update {
+                    it.copy(
+                        connected = false,
+                        connecting = false,
+                        output = appendTerminal(it.output, "\n[已断开]\n")
+                    )
+                }
             }
         }
     }
@@ -213,10 +276,12 @@ class SshSessionManager(
     suspend fun openSftp() = withContext(Dispatchers.IO) {
         try {
             val ssh = client ?: error("请先建立 SSH 连接")
-            sftp?.close()
-            sftp = ssh.newSFTPClient()
+            runCatching { sftp?.close() }
+            val newSftp = ssh.newSFTPClient()
+            sftp = newSftp
             _sftpError.value = null
-            listSftp(".")
+            val home = runCatching { newSftp.canonicalize(".") }.getOrDefault(".")
+            listSftp(home)
         } catch (t: Throwable) {
             _sftpError.value = t.message
         }
@@ -224,9 +289,9 @@ class SshSessionManager(
 
     suspend fun listSftp(path: String) = withContext(Dispatchers.IO) {
         try {
-            val client = sftp ?: error("SFTP 未打开")
+            val activeSftp = sftp ?: error("SFTP 未打开")
             val target = if (path.isBlank()) "." else path
-            val entries = client.ls(target)
+            val entries = activeSftp.ls(target)
                 .map { info: RemoteResourceInfo ->
                     SftpEntry(
                         name = info.name,
@@ -234,7 +299,10 @@ class SshSessionManager(
                         isDirectory = info.isDirectory,
                         size = info.attributes.size,
                         modifiedAt = info.attributes.mtime * 1000L,
-                        permissions = info.attributes.mode.permissionsMask.toString(8).padStart(3, '0')
+                        permissions = info.attributes.mode?.permissionsMask
+                            ?.toString(8)
+                            ?.padStart(3, '0')
+                            .orEmpty()
                     )
                 }
                 .filter { it.name != "." && it.name != ".." }
@@ -248,27 +316,58 @@ class SshSessionManager(
         }
     }
 
-    /** Pulls [entry] into the app's external Downloads folder and reports the saved location. */
+    /** Pulls [entry] into public Downloads/SSHbox via MediaStore (fallback to app-external Downloads). */
     fun downloadEntry(entry: SftpEntry) {
         runTransfer("下载 ${entry.name}") {
-            val client = sftp ?: error("SFTP 未打开")
-            val dir = File(context.getExternalFilesDir(null), "downloads").apply { mkdirs() }
-            val target = File(dir, entry.name)
-            client.get(entry.path, target.absolutePath)
-            "已保存到 ${target.absolutePath}"
+            val activeSftp = sftp ?: error("SFTP 未打开")
+            val safeName = sanitizeFilename(entry.name)
+            val tempFile = File(context.cacheDir, "dl-$safeName")
+            try {
+                activeSftp.get(entry.path, tempFile.absolutePath)
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/SSHbox")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val savedUri = runCatching {
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: error("无法创建下载文件")
+                    resolver.openOutputStream(uri)?.use { out ->
+                        tempFile.inputStream().use { input -> input.copyTo(out) }
+                    } ?: error("无法写入下载文件")
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    uri
+                }.getOrNull()
+                if (savedUri != null) {
+                    "已保存到 下载/SSHbox/$safeName"
+                } else {
+                    val dir = File(
+                        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+                        "SSHbox"
+                    ).apply { mkdirs() }
+                    val target = File(dir, safeName)
+                    tempFile.copyTo(target, overwrite = true)
+                    "已保存到 ${target.absolutePath}"
+                }
+            } finally {
+                tempFile.delete()
+            }
         }
     }
 
     fun uploadUri(uri: Uri) {
         runTransfer("上传文件") {
-            val client = sftp ?: error("SFTP 未打开")
-            val name = queryDisplayName(uri)
+            val activeSftp = sftp ?: error("SFTP 未打开")
+            val name = sanitizeFilename(queryDisplayName(uri))
             val staged = File(context.cacheDir, "upload-$name")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 staged.outputStream().use { output -> input.copyTo(output) }
             } ?: error("无法读取所选文件")
             try {
-                client.put(staged.absolutePath, joinRemote(_sftpPath.value, name))
+                activeSftp.put(staged.absolutePath, joinRemote(_sftpPath.value, name))
             } finally {
                 staged.delete()
             }
@@ -279,26 +378,28 @@ class SshSessionManager(
 
     fun createDirectory(name: String) {
         runTransfer("新建目录") {
-            val client = sftp ?: error("SFTP 未打开")
-            client.mkdir(joinRemote(_sftpPath.value, name))
+            val activeSftp = sftp ?: error("SFTP 未打开")
+            val safeName = sanitizeFilename(name)
+            activeSftp.mkdir(joinRemote(_sftpPath.value, safeName))
             listSftp(_sftpPath.value)
-            "已创建 $name"
+            "已创建 $safeName"
         }
     }
 
     fun renameEntry(entry: SftpEntry, newName: String) {
         runTransfer("重命名") {
-            val client = sftp ?: error("SFTP 未打开")
-            client.rename(entry.path, joinRemote(_sftpPath.value, newName))
+            val activeSftp = sftp ?: error("SFTP 未打开")
+            val safeName = sanitizeFilename(newName)
+            activeSftp.rename(entry.path, joinRemote(_sftpPath.value, safeName))
             listSftp(_sftpPath.value)
-            "已重命名为 $newName"
+            "已重命名为 $safeName"
         }
     }
 
     fun deleteEntry(entry: SftpEntry) {
         runTransfer("删除 ${entry.name}") {
-            val client = sftp ?: error("SFTP 未打开")
-            if (entry.isDirectory) client.rmdir(entry.path) else client.rm(entry.path)
+            val activeSftp = sftp ?: error("SFTP 未打开")
+            if (entry.isDirectory) activeSftp.rmdir(entry.path) else activeSftp.rm(entry.path)
             listSftp(_sftpPath.value)
             "已删除 ${entry.name}"
         }
@@ -337,7 +438,7 @@ class SshSessionManager(
         else -> "$directory/$name"
     }
 
-    private fun cleanup() {
+    private fun cleanupLocked() {
         running.set(false)
         readerJob?.cancel()
         readerJob = null
@@ -360,7 +461,8 @@ class SshSessionManager(
     }
 
     fun dispose() {
-        cleanup()
+        connectJob?.cancel()
+        cleanupLocked()
         scope.cancel()
     }
 
@@ -369,17 +471,59 @@ class SshSessionManager(
 
         // The whole scrollback lives in one Text node, and Compose lays all of it out on every
         // update, so the buffer has to stay small enough to measure within a frame.
-        private const val MAX_OUTPUT = 24_000
+        internal const val MAX_OUTPUT = 24_000
+
+        internal fun sanitizeFilename(raw: String): String {
+            val cleaned = raw.substringAfterLast('/').substringAfterLast('\\').trim()
+            return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "upload.bin" else cleaned
+        }
+
+        internal fun parentRemotePath(path: String): String {
+            val trimmed = path.trim().trimEnd('/')
+            if (trimmed.isEmpty() || trimmed == ".") return "/"
+            val slash = trimmed.lastIndexOf('/')
+            return when {
+                slash < 0 -> "."
+                slash == 0 -> "/"
+                else -> trimmed.substring(0, slash)
+            }
+        }
 
         fun appendTerminal(current: String, chunk: String): String {
             val sanitized = stripSimpleAnsi(chunk)
-            val merged = current + sanitized
+            val sb = StringBuilder(current.length + sanitized.length)
+            sb.append(current)
+            var i = 0
+            while (i < sanitized.length) {
+                val c = sanitized[i]
+                when (c) {
+                    '\r' -> {
+                        if (i + 1 < sanitized.length && sanitized[i + 1] == '\n') {
+                            sb.append('\n')
+                            i++
+                        } else {
+                            // Rewind to the start of the current line for progress bar overwrites.
+                            val lastNewline = sb.lastIndexOf("\n")
+                            sb.setLength(if (lastNewline >= 0) lastNewline + 1 else 0)
+                        }
+                    }
+                    '\b' -> {
+                        val lastNewline = sb.lastIndexOf("\n")
+                        if (sb.length > lastNewline + 1) {
+                            sb.deleteCharAt(sb.length - 1)
+                        }
+                    }
+                    else -> sb.append(c)
+                }
+                i++
+            }
+            val merged = sb.toString()
             return if (merged.length > MAX_OUTPUT) {
                 merged.takeLast(MAX_OUTPUT)
             } else merged
         }
 
-        /** Very small CSI stripper for readable UI output. */
+        /** Strips CSI, OSC (BEL/ST), charset designation, and BEL control sequences. */
         fun stripSimpleAnsi(input: String): String {
             val out = StringBuilder(input.length)
             var i = 0
@@ -387,21 +531,45 @@ class SshSessionManager(
                 val c = input[i]
                 if (c == '\u001B') {
                     i++
-                    if (i < input.length && input[i] == '[') {
-                        i++
-                        while (i < input.length) {
-                            val ch = input[i]
+                    if (i >= input.length) break
+                    when (input[i]) {
+                        '[' -> {
+                            // CSI sequence: ESC [ ... [@-~]
                             i++
-                            if (ch in '@'..'~') break
+                            while (i < input.length) {
+                                val ch = input[i]
+                                i++
+                                if (ch in '@'..'~') break
+                            }
                         }
-                    } else if (i < input.length && (input[i] == ']' || input[i] == '(' || input[i] == ')')) {
-                        // skip OSC / charset briefly
-                        i++
+                        ']' -> {
+                            // OSC sequence: ESC ] ... (BEL or ST = ESC \)
+                            i++
+                            while (i < input.length) {
+                                val ch = input[i]
+                                if (ch == '\u0007') {
+                                    i++
+                                    break
+                                }
+                                if (ch == '\u001B' && i + 1 < input.length && input[i + 1] == '\\') {
+                                    i += 2
+                                    break
+                                }
+                                i++
+                            }
+                        }
+                        '(', ')', '*', '+' -> {
+                            // Charset designation: skip introducer + final byte
+                            i = (i + 2).coerceAtMost(input.length)
+                        }
+                        else -> {
+                            // Other 2-byte escape sequences
+                            i++
+                        }
                     }
                     continue
                 }
-                if (c == '\r') {
-                    // keep simple: treat CR as newline soft reset
+                if (c == '\u0007') {
                     i++
                     continue
                 }

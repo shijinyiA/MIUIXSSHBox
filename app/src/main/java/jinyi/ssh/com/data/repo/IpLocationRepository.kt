@@ -1,6 +1,7 @@
 package jinyi.ssh.com.data.repo
 
 import android.content.Context
+import jinyi.ssh.com.data.db.LocalJsonStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +16,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URL
 import java.util.Collections
@@ -26,8 +29,8 @@ data class IpLocation(val region: String)
 /**
  * Looks host addresses up against ip.netart.cn and remembers the answer on disk.
  *
- * Results barely ever change, so a hit is served from memory and the network is touched at most
- * once per host per [CACHE_TTL_MS].
+ * Local, loopback, private, link-local, and CGNAT addresses are classified locally without
+ * leaking host addresses to any external service.
  */
 class IpLocationRepository(context: Context) {
     private val cacheFile = File(context.applicationContext.filesDir, "ip-location-cache.json")
@@ -38,6 +41,7 @@ class IpLocationRepository(context: Context) {
     val locations: StateFlow<Map<String, IpLocation>> = _locations.asStateFlow()
 
     private val nextAttemptAt = ConcurrentHashMap<String, Long>()
+    private val fetchedAtMap = ConcurrentHashMap<String, Long>()
     private val inFlight = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     init {
@@ -52,20 +56,26 @@ class IpLocationRepository(context: Context) {
         if (!inFlight.add(key)) return
 
         scope.launch {
-            val region = runCatching { fetchRegion(key) }.getOrNull()
-            nextAttemptAt[key] = System.currentTimeMillis() +
-                if (region != null) CACHE_TTL_MS else RETRY_DELAY_MS
-            if (region != null) {
-                _locations.update { it + (key to IpLocation(region)) }
-                saveCache()
+            try {
+                val region = runCatching { fetchRegion(key) }.getOrNull()
+                val now = System.currentTimeMillis()
+                nextAttemptAt[key] = now + if (region != null) CACHE_TTL_MS else RETRY_DELAY_MS
+                if (region != null) {
+                    fetchedAtMap[key] = now
+                    _locations.update { it + (key to IpLocation(region)) }
+                    saveCache()
+                }
+            } finally {
+                inFlight.remove(key)
             }
-            inFlight.remove(key)
         }
     }
 
     private fun fetchRegion(host: String): String? {
+        val resolved = InetAddress.getByName(host)
+        classifyLocalAddress(resolved)?.let { return it }
         // The endpoint rejects anything that is not a literal address, so names go through DNS first.
-        val address = InetAddress.getByName(host).hostAddress ?: return null
+        val address = resolved.hostAddress ?: return null
         val connection = (URL("$ENDPOINT$address").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = TIMEOUT_MS
@@ -95,6 +105,7 @@ class IpLocationRepository(context: Context) {
                 if (host.isBlank() || region.isBlank()) continue
                 if (now - fetchedAt >= CACHE_TTL_MS) continue
                 restored[host] = IpLocation(region)
+                fetchedAtMap[host] = fetchedAt
                 nextAttemptAt[host] = fetchedAt + CACHE_TTL_MS
             }
             _locations.update { restored + it }
@@ -110,11 +121,13 @@ class IpLocationRepository(context: Context) {
                     JSONObject()
                         .put("host", host)
                         .put("region", location.region)
-                        // Persisting the deadline instead would drift if the TTL constant changes.
-                        .put("fetchedAt", (nextAttemptAt[host] ?: now) - CACHE_TTL_MS)
+                        .put("fetchedAt", fetchedAtMap[host] ?: now)
                 )
             }
-            cacheFile.writeText(JSONObject().put("entries", entries).toString())
+            LocalJsonStore.writeFileAtomically(
+                cacheFile,
+                JSONObject().put("entries", entries).toString()
+            )
         }
     }
 
@@ -126,6 +139,25 @@ class IpLocationRepository(context: Context) {
 
         /** Country plus at most two administrative levels; anything longer crowds the list row. */
         private const val MAX_PARTS = 3
+
+        internal fun classifyLocalAddress(address: InetAddress): String? {
+            if (address.isLoopbackAddress) return "本机"
+            if (address.isSiteLocalAddress || address.isLinkLocalAddress || address.isAnyLocalAddress) {
+                return "局域网"
+            }
+            val bytes = address.address
+            if (address is Inet4Address && bytes.size == 4) {
+                val b0 = bytes[0].toInt() and 0xFF
+                val b1 = bytes[1].toInt() and 0xFF
+                // RFC 6598 CGNAT 100.64.0.0/10
+                if (b0 == 100 && b1 in 64..127) return "局域网"
+            } else if (address is Inet6Address && bytes.size == 16) {
+                val b0 = bytes[0].toInt() and 0xFF
+                // Unique local address fc00::/7
+                if ((b0 and 0xFE) == 0xFC) return "局域网"
+            }
+            return null
+        }
 
         /**
          * Condenses the response into a short label. `geo_cn` carries tidier names for domestic

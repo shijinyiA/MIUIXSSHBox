@@ -1,5 +1,8 @@
 package jinyi.ssh.com.ui.hosts
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,9 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -27,7 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,27 +38,31 @@ import jinyi.ssh.com.ssh.formatBytes
 import jinyi.ssh.com.ssh.formatKb
 import jinyi.ssh.com.ssh.formatRate
 import jinyi.ssh.com.ssh.formatUptime
+import jinyi.ssh.com.ui.shell.AppBarIconButton
 import jinyi.ssh.com.ui.shell.AppCard
 import jinyi.ssh.com.ui.shell.AppScreenScaffold
 import jinyi.ssh.com.ui.shell.InfoRow
 import jinyi.ssh.com.ui.shell.LocalAppSkin
 import jinyi.ssh.com.ui.shell.UsageBar
+import jinyi.ssh.com.ui.shell.pageScrollModifiers
 import jinyi.ssh.com.ui.shell.usageColor
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.ChevronBackward
-import top.yukonga.miuix.kmp.icon.extended.Edit
-import top.yukonga.miuix.kmp.icon.extended.Folder
-import top.yukonga.miuix.kmp.icon.extended.Tasks
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.Edit
+import top.yukonga.miuix.kmp.icon.symbol.Folder
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.Tasks
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
-import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import java.util.Locale
 
 private val SectionMargin = PaddingValues(16.dp, 4.dp)
 
@@ -67,6 +70,7 @@ private val SectionMargin = PaddingValues(16.dp, 4.dp)
 fun HostDetailScreen(
     container: AppContainer,
     hostId: Long,
+    refreshKey: Int = 0,
     onBack: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenSftp: () -> Unit,
@@ -76,10 +80,20 @@ fun HostDetailScreen(
     val state by monitor.state.collectAsStateWithLifecycle()
     val hideAddress = LocalAppSkin.current.hideHostAddress
 
-    // The monitor never carries the note, so re-read it here for the privacy display.
+    val backIcon = remember { MiuixIcons.Symbol.ChevronBackward.toImageVector() }
+    val editIcon = remember { MiuixIcons.Symbol.Edit.toImageVector() }
+    val tasksIcon = remember { MiuixIcons.Symbol.Tasks.toImageVector() }
+    val folderIcon = remember { MiuixIcons.Symbol.Folder.toImageVector() }
+    val okIcon = remember { MiuixIcons.Symbol.Ok.toImageVector() }
+    val refreshIcon = remember { MiuixIcons.Symbol.Refresh.toImageVector() }
+
     var profile by remember { mutableStateOf<HostProfile?>(null) }
-    LaunchedEffect(hostId) {
-        profile = container.hostRepository.getHost(hostId, includeSecrets = false)
+    LaunchedEffect(hostId, refreshKey) {
+        val loaded = container.hostRepository.getHost(hostId, includeSecrets = false)
+        profile = loaded
+        if (refreshKey > 0) {
+            monitor.restart(hostId)
+        }
     }
 
     DisposableEffect(hostId) {
@@ -101,22 +115,20 @@ fun HostDetailScreen(
             state.subtitle
         },
         navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(MiuixIcons.ChevronBackward, contentDescription = "返回")
+            AppBarIconButton(onClick = onBack) {
+                Icon(backIcon, contentDescription = "返回")
             }
         },
         actions = {
-            IconButton(onClick = onEdit) {
-                Icon(MiuixIcons.Edit, contentDescription = "编辑主机")
+            AppBarIconButton(onClick = onEdit) {
+                Icon(editIcon, contentDescription = "编辑主机")
             }
         }
     ) { padding, scrollBehavior ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxHeight()
-                .scrollEndHaptic()
-                .overScrollVertical()
-                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .pageScrollModifiers(showTopAppBar = true, topAppBarScrollBehavior = scrollBehavior)
                 .padding(horizontal = 12.dp),
             contentPadding = padding,
             overscrollEffect = null,
@@ -128,7 +140,10 @@ fun HostDetailScreen(
                     connected = state.connected,
                     error = state.error,
                     uptimeSeconds = metrics?.uptimeSeconds ?: 0L,
-                    osName = metrics?.osName.orEmpty()
+                    osName = metrics?.osName.orEmpty(),
+                    okIcon = okIcon,
+                    refreshIcon = refreshIcon,
+                    onRetry = { monitor.restart(hostId) }
                 )
             }
 
@@ -137,14 +152,14 @@ fun HostDetailScreen(
                     ActionCard(
                         title = "终端",
                         summary = "交互式 Shell",
-                        icon = { Icon(MiuixIcons.Tasks, contentDescription = null) },
+                        icon = { Icon(tasksIcon, contentDescription = null) },
                         onClick = onOpenTerminal,
                         modifier = Modifier.weight(1f)
                     )
                     ActionCard(
                         title = "文件",
                         summary = "SFTP 管理",
-                        icon = { Icon(MiuixIcons.Folder, contentDescription = null) },
+                        icon = { Icon(folderIcon, contentDescription = null) },
                         onClick = onOpenSftp,
                         modifier = Modifier.weight(1f)
                     )
@@ -176,7 +191,10 @@ private fun StatusCard(
     connected: Boolean,
     error: String?,
     uptimeSeconds: Long,
-    osName: String
+    osName: String,
+    okIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    refreshIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    onRetry: () -> Unit
 ) {
     val headline = when {
         connecting -> "连接中"
@@ -188,7 +206,6 @@ private fun StatusCard(
         connecting -> MiuixTheme.colorScheme.primary
         else -> MiuixTheme.colorScheme.error
     }
-    // Soft tinted card, the same trick SukiSU's home screen uses to make the running state pop.
     val dark = MiuixTheme.colorScheme.background.luminance() < 0.5f
     val tint = when {
         connected -> if (dark) Color(0xFF1A3825) else Color(0xFFDFFAE4)
@@ -204,23 +221,21 @@ private fun StatusCard(
         ) {
             if (connected || connecting) {
                 Icon(
-                    imageVector = if (connected) Icons.Rounded.CheckCircleOutline else Icons.Rounded.Sync,
+                    imageVector = if (connected) okIcon else refreshIcon,
                     contentDescription = null,
-                    tint = accent.copy(alpha = 0.15f),
+                    tint = accent.copy(alpha = 0.14f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .size(150.dp)
+                        .size(140.dp)
                 )
             }
             Column(modifier = Modifier.padding(18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = headline,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accent
-                    )
-                }
+                Text(
+                    text = headline,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent
+                )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = when {
@@ -238,6 +253,13 @@ private fun StatusCard(
                         text = osName,
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                }
+                if (error != null || (!connected && !connecting)) {
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(
+                        text = "重新连接",
+                        onClick = onRetry
                     )
                 }
             }
@@ -270,6 +292,11 @@ private fun ActionCard(
 @Composable
 private fun CpuCard(metrics: ServerMetrics?) {
     val percent = metrics?.cpuPercent
+    val animatedPercent by animateFloatAsState(
+        targetValue = (percent ?: 0f).coerceIn(0f, 1f),
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "cpuProgress"
+    )
     AppCard {
         Row(
             modifier = Modifier
@@ -278,17 +305,23 @@ private fun CpuCard(metrics: ServerMetrics?) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(
-                    progress = percent,
-                    size = 84.dp,
-                    strokeWidth = 9.dp
-                )
                 if (percent != null) {
+                    CircularProgressIndicator(
+                        progress = { animatedPercent },
+                        size = 84.dp,
+                        strokeWidth = 9.dp
+                    )
                     Text(
-                        text = "${(percent * 100).toInt()}%",
+                        text = "${(animatedPercent * 100).toInt()}%",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = usageColor(percent)
+                        color = usageColor(animatedPercent)
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        progress = null,
+                        size = 84.dp,
+                        strokeWidth = 9.dp
                     )
                 }
             }
@@ -308,7 +341,9 @@ private fun CpuCard(metrics: ServerMetrics?) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "负载 %.2f / %.2f / %.2f".format(
+                    text = String.format(
+                        Locale.US,
+                        "负载 %.2f / %.2f / %.2f",
                         metrics?.load1 ?: 0f,
                         metrics?.load5 ?: 0f,
                         metrics?.load15 ?: 0f

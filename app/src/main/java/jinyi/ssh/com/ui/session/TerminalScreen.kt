@@ -1,8 +1,11 @@
 package jinyi.ssh.com.ui.session
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +42,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -48,20 +53,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jinyi.ssh.com.data.AppContainer
-import jinyi.ssh.com.ui.shell.BackdropSource
-import jinyi.ssh.com.ui.shell.BlurredBar
+import jinyi.ssh.com.theme.LocalOs4Ui
+import jinyi.ssh.com.theme.isInDarkTheme
+import jinyi.ssh.com.ui.shell.AppBackground
+import jinyi.ssh.com.ui.shell.AppBarIconButton
+import jinyi.ssh.com.ui.shell.GlassSurface
 import jinyi.ssh.com.ui.shell.LocalAppSkin
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Keyboard
+import jinyi.ssh.com.ui.shell.ProgressiveBlurredTopBar
+import jinyi.ssh.com.ui.shell.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.ChevronBackward
-import top.yukonga.miuix.kmp.icon.extended.Folder
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.Folder
+import top.yukonga.miuix.kmp.icon.symbol.Keyboard
+import top.yukonga.miuix.kmp.icon.symbol.Power
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.material.GlassDefaults
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val TERMINAL_FOREGROUND = Color(0xFFE8F0FF)
@@ -85,23 +100,40 @@ fun TerminalScreen(
 ) {
     val session = container.sessionManager
     val state by session.state.collectAsStateWithLifecycle()
+    val skin = LocalAppSkin.current
+    val backdrop = rememberBlurBackdrop()
+    val useOs4 = LocalOs4Ui.current
+    val isDark = isInDarkTheme()
+    val density = LocalDensity.current
+
     var input by remember { mutableStateOf("") }
     val outputScroll = rememberScrollState()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    var forceScrollBottom by remember { mutableStateOf(true) }
+    var lastPty by remember { mutableStateOf(0 to 0) }
+
+    val backIcon = remember { MiuixIcons.Symbol.ChevronBackward.toImageVector() }
+    val powerIcon = remember { MiuixIcons.Symbol.Power.toImageVector() }
+    val refreshIcon = remember { MiuixIcons.Symbol.Refresh.toImageVector() }
+    val keyboardIcon = remember { MiuixIcons.Symbol.Keyboard.toImageVector() }
+    val folderIcon = remember { MiuixIcons.Symbol.Folder.toImageVector() }
 
     fun focusInput() {
-        runCatching { focusRequester.requestFocus() }
+        try {
+            focusRequester.requestFocus()
+        } catch (_: Throwable) {
+        }
         keyboard?.show()
     }
 
     fun send() {
         val line = input
         input = ""
+        forceScrollBottom = true
         session.write(line + "\n")
     }
 
-    /** Hands the locally buffered text to the shell so it can act on it (tab completion). */
     fun flushPending() {
         if (input.isNotEmpty()) {
             session.write(input)
@@ -109,10 +141,10 @@ fun TerminalScreen(
         }
     }
 
-    LaunchedEffect(hostId) { session.connect(hostId) }
+    // Preserve active session when navigating to SFTP and back.
+    LaunchedEffect(hostId) { session.connectIfNeeded(hostId) }
 
-    // With the address hidden the session title falls back to the note instead of user@host.
-    val hideAddress = LocalAppSkin.current.hideHostAddress
+    val hideAddress = skin.hideHostAddress
     var hiddenTitle by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(hostId, hideAddress) {
         hiddenTitle = if (hideAddress) {
@@ -123,13 +155,41 @@ fun TerminalScreen(
         }
     }
 
-    // Animating would restart on every incoming chunk and never settle on a chatty session.
+    // Smart auto-scroll: follow output only if user was already near bottom or just submitted.
     LaunchedEffect(state.output) {
-        outputScroll.scrollTo(outputScroll.maxValue)
+        val nearBottom = (outputScroll.maxValue - outputScroll.value) < 120
+        if (nearBottom || forceScrollBottom) {
+            outputScroll.scrollTo(outputScroll.maxValue)
+            forceScrollBottom = false
+        }
     }
 
     LaunchedEffect(state.connected) {
         if (state.connected) focusInput()
+    }
+
+    val topTitle = hiddenTitle ?: state.title
+    val barActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+        AppBarIconButton(
+            onClick = {
+                if (state.connected || state.connecting) {
+                    session.disconnect()
+                } else {
+                    session.connect(hostId)
+                }
+            }
+        ) {
+            Icon(
+                imageVector = if (state.connected || state.connecting) powerIcon else refreshIcon,
+                contentDescription = if (state.connected || state.connecting) "断开连接" else "重新连接"
+            )
+        }
+        AppBarIconButton(onClick = { focusInput() }) {
+            Icon(keyboardIcon, contentDescription = "显示键盘")
+        }
+        AppBarIconButton(onClick = onOpenSftp) {
+            Icon(folderIcon, contentDescription = "文件管理")
+        }
     }
 
     Scaffold(
@@ -137,67 +197,112 @@ fun TerminalScreen(
         containerColor = Color.Transparent,
         popupHost = {},
         topBar = {
-            SmallTopAppBar(
-                title = hiddenTitle ?: state.title,
-                color = Color.Transparent,
-                navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            session.disconnect()
-                            onBack()
+            if (useOs4) {
+                GlassTopAppBar(
+                    title = topTitle,
+                    expandable = false,
+                    backdrop = backdrop,
+                    progressiveBlur = true,
+                    style = GlassDefaults.style(isDark),
+                    stroke = GlassEdgeStrokes.forTheme(
+                        isDark = isDark,
+                        light = GlassEdgeStrokes.MiddleLight,
+                        dark = GlassEdgeStrokes.MiddleDark
+                    ),
+                    navigationIcon = {
+                        AppBarIconButton(onClick = onBack) {
+                            Icon(backIcon, contentDescription = "返回")
                         }
-                    ) {
-                        Icon(MiuixIcons.ChevronBackward, contentDescription = "返回")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { focusInput() }) {
-                        Icon(Icons.Outlined.Keyboard, contentDescription = "显示键盘")
-                    }
-                    IconButton(onClick = onOpenSftp) {
-                        Icon(MiuixIcons.Folder, contentDescription = "文件管理")
-                    }
+                    },
+                    actions = barActions
+                )
+            } else {
+                ProgressiveBlurredTopBar(
+                    backdrop = backdrop,
+                    blurEnabled = skin.glassEnabled,
+                    blurRadius = skin.blurRadius
+                ) {
+                    SmallTopAppBar(
+                        title = topTitle,
+                        color = Color.Transparent,
+                        navigationIcon = {
+                            AppBarIconButton(onClick = onBack) {
+                                Icon(backIcon, contentDescription = "返回")
+                            }
+                        },
+                        actions = barActions
+                    )
                 }
-            )
+            }
         },
         bottomBar = {
-            // The Scaffold already reserves the navigation bar, so only the part of the IME that
-            // rises above it needs compensating.
-            BlurredBar(
-                modifier = Modifier.windowInsetsPadding(
-                    WindowInsets.ime.exclude(WindowInsets.navigationBars)
-                )
+            Box(
+                modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                SpecialKeyRow(
-                    onSpecial = { session.sendSpecial(it) },
-                    onTab = {
-                        flushPending()
-                        session.sendSpecial(byteArrayOf(0x09))
-                    },
-                    onInterrupt = {
-                        input = ""
-                        session.sendSpecial(byteArrayOf(0x03))
-                    },
-                    onClear = { session.clearOutput() }
-                )
+                GlassSurface(
+                    backdrop = backdrop,
+                    enabled = skin.glassEnabled || useOs4,
+                    blurRadius = skin.blurRadius,
+                    glassAlpha = skin.glassAlpha,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SpecialKeyRow(
+                        onSpecial = { session.sendSpecial(it) },
+                        onTab = {
+                            flushPending()
+                            session.sendSpecial(byteArrayOf(0x09))
+                        },
+                        onInterrupt = {
+                            input = ""
+                            session.sendSpecial(byteArrayOf(0x03))
+                        },
+                        onClear = {
+                            session.clearOutput()
+                            forceScrollBottom = true
+                        }
+                    )
+                }
             }
         }
     ) { padding ->
-        BackdropSource(wallpaperPath = LocalAppSkin.current.wallpaperPath) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (backdrop != null && (skin.glassEnabled || useOs4)) Modifier.layerBackdrop(backdrop) else Modifier)
+        ) {
+            AppBackground(wallpaperPath = skin.wallpaperPath, hasWallpaper = skin.hasWallpaper)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .background(Color.Black.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { focusInput() }
+                    )
+                    .onSizeChanged { size ->
+                        val innerW = (size.width - with(density) { 24.dp.toPx() }).coerceAtLeast(0f)
+                        val innerH = (size.height - with(density) { 24.dp.toPx() }).coerceAtLeast(0f)
+                        val charWidthPx = with(density) { 7.8.sp.toPx() }.coerceAtLeast(1f)
+                        val lineHeightPx = with(density) { 18.sp.toPx() }.coerceAtLeast(1f)
+                        val cols = (innerW / charWidthPx).toInt().coerceIn(20, 300)
+                        val rows = (innerH / lineHeightPx).toInt().coerceIn(8, 120)
+                        if (cols to rows != lastPty) {
+                            lastPty = cols to rows
+                            if (state.connected) session.resizePty(cols, rows)
+                        }
+                    }
                     .verticalScroll(outputScroll)
                     .padding(12.dp)
             ) {
                 val output = state.output.ifBlank {
                     if (state.connecting) "连接中..." else "等待输出..."
                 }
-                // The shell's prompt is the trailing line with no newline after it; the caret is
-                // placed right behind it so typing reads as happening in the terminal itself.
                 val lastBreak = output.lastIndexOf('\n')
                 val scrollback = if (lastBreak >= 0) output.substring(0, lastBreak) else ""
                 val prompt = if (lastBreak >= 0) output.substring(lastBreak + 1) else output
@@ -237,7 +342,6 @@ fun TerminalScreen(
     }
 }
 
-/** Caret line inside the terminal. Styled to be indistinguishable from the surrounding output. */
 @Composable
 private fun CommandField(
     value: String,
@@ -259,7 +363,6 @@ private fun CommandField(
         keyboardActions = KeyboardActions(onGo = { onSubmit() }),
         modifier = modifier
             .focusRequester(focusRequester)
-            // A hardware or IME newline key never reaches keyboardActions on a multi-line field.
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown &&
                     (event.key == Key.Enter || event.key == Key.NumPadEnter)
@@ -284,12 +387,13 @@ private fun SpecialKeyRow(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         TextButton(text = "Ctrl+C", onClick = onInterrupt)
         TextButton(text = "Ctrl+D", onClick = { onSpecial(byteArrayOf(0x04)) })
         TextButton(text = "Ctrl+Z", onClick = { onSpecial(byteArrayOf(0x1A)) })
+        TextButton(text = "Ctrl+L", onClick = { onSpecial(byteArrayOf(0x0C)) })
         TextButton(text = "Tab", onClick = onTab)
         TextButton(text = "Esc", onClick = { onSpecial(byteArrayOf(0x1B)) })
         TextButton(text = "↑", onClick = { onSpecial(arrowKey('A')) })

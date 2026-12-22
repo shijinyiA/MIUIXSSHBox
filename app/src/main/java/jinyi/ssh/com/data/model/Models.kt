@@ -5,6 +5,13 @@ enum class AuthType {
     PRIVATE_KEY
 }
 
+enum class BottomBarStyle {
+    OS4_GLASS,
+    LIQUID_GLASS,
+    FLOATING_CAPSULE,
+    CLASSIC_BAR
+}
+
 data class HostProfile(
     val id: Long = 0L,
     val name: String,
@@ -27,11 +34,20 @@ data class SshKeyProfile(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+data class SshKeyMaterial(
+    val privateKeyPem: String,
+    val publicKey: String,
+    val passphrase: String?
+)
+
 data class AppearancePreferences(
     val wallpaperUri: String? = null,
     val blurRadius: Float = 24f,
     val glassEnabled: Boolean = true,
     val glassAlpha: Float = 0.22f,
-    val colorSchemeMode: String = "Dark",
-    val hideHostAddress: Boolean = false
+    val colorSchemeMode: String = "System",
+    val hideHostAddress: Boolean = false,
+    val useOs4Ui: Boolean = true,
+    val cardGlass: Boolean = true,
+    val bottomBarStyle: BottomBarStyle = BottomBarStyle.OS4_GLASS
 )
