@@ -60,4 +60,4 @@ Release 签名：读取根目录 `keystore.properties`；缺失时自动回退�
 
 ## 开源协议
 
-Apache-2.0 license
+MIT + NO CLAUDE License (MITNC-1.0)
