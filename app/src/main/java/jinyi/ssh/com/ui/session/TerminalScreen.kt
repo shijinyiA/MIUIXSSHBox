@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,8 +33,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -65,7 +71,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -112,6 +117,7 @@ fun TerminalScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     var forceScrollBottom by remember { mutableStateOf(true) }
     var lastPty by remember { mutableStateOf(0 to 0) }
+    var showKeys by rememberSaveable { mutableStateOf(true) }
 
     val backIcon = remember { MiuixIcons.Symbol.ChevronBackward.toImageVector() }
     val powerIcon = remember { MiuixIcons.Symbol.Power.toImageVector() }
@@ -168,6 +174,15 @@ fun TerminalScreen(
         if (state.connected) focusInput()
     }
 
+    // When the keyboard opens the viewport shrinks; stay pinned to the prompt if we were at the end.
+    var wasAtEnd by remember { mutableStateOf(true) }
+    LaunchedEffect(outputScroll.value, outputScroll.maxValue) {
+        if (wasAtEnd && outputScroll.value < outputScroll.maxValue && !outputScroll.isScrollInProgress) {
+            outputScroll.scrollTo(outputScroll.maxValue)
+        }
+        wasAtEnd = outputScroll.maxValue - outputScroll.value < 24
+    }
+
     val topTitle = hiddenTitle ?: state.title
     val barActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
         AppBarIconButton(
@@ -184,7 +199,7 @@ fun TerminalScreen(
                 contentDescription = if (state.connected || state.connecting) "断开连接" else "重新连接"
             )
         }
-        AppBarIconButton(onClick = { focusInput() }) {
+        AppBarIconButton(onClick = { showKeys = true; focusInput() }) {
             Icon(keyboardIcon, contentDescription = "显示键盘")
         }
         AppBarIconButton(onClick = onOpenSftp) {
@@ -236,35 +251,42 @@ fun TerminalScreen(
             }
         },
         bottomBar = {
-            Box(
-                modifier = Modifier
-                    .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                GlassSurface(
-                    backdrop = backdrop,
-                    enabled = skin.glassEnabled || useOs4,
-                    blurRadius = skin.blurRadius,
-                    glassAlpha = skin.glassAlpha,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth()
+            if (showKeys) {
+                Box(
+                    modifier = Modifier
+                        .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    SpecialKeyRow(
-                        onSpecial = { session.sendSpecial(it) },
-                        onTab = {
-                            flushPending()
-                            session.sendSpecial(byteArrayOf(0x09))
-                        },
-                        onInterrupt = {
-                            input = ""
-                            session.sendSpecial(byteArrayOf(0x03))
-                        },
-                        onClear = {
-                            session.clearOutput()
-                            forceScrollBottom = true
-                        }
-                    )
+                    GlassSurface(
+                        backdrop = backdrop,
+                        enabled = skin.glassEnabled || useOs4,
+                        blurRadius = skin.blurRadius,
+                        glassAlpha = skin.glassAlpha,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        SpecialKeyRow(
+                            onSpecial = { session.sendSpecial(it) },
+                            onTab = {
+                                flushPending()
+                                session.sendSpecial(byteArrayOf(0x09))
+                            },
+                            onInterrupt = {
+                                input = ""
+                                session.sendSpecial(byteArrayOf(0x03))
+                            },
+                            onClear = {
+                                input = ""
+                                session.clearOutput()
+                                session.sendSpecial(byteArrayOf(0x0C))
+                                forceScrollBottom = true
+                            },
+                            onCollapse = { showKeys = false }
+                        )
+                    }
                 }
+            } else {
+                Spacer(Modifier.windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars)))
             }
         }
     ) { padding ->
@@ -278,8 +300,8 @@ fun TerminalScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .background(Color.Black.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .background(Color.Black.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -381,26 +403,64 @@ private fun SpecialKeyRow(
     onSpecial: (ByteArray) -> Unit,
     onTab: () -> Unit,
     onInterrupt: () -> Unit,
-    onClear: () -> Unit
+    onClear: () -> Unit,
+    onCollapse: () -> Unit
 ) {
+    val collapseIcon = remember { MiuixIcons.Symbol.ChevronBackward.toImageVector() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        TextButton(text = "Ctrl+C", onClick = onInterrupt)
-        TextButton(text = "Ctrl+D", onClick = { onSpecial(byteArrayOf(0x04)) })
-        TextButton(text = "Ctrl+Z", onClick = { onSpecial(byteArrayOf(0x1A)) })
-        TextButton(text = "Ctrl+L", onClick = { onSpecial(byteArrayOf(0x0C)) })
-        TextButton(text = "Tab", onClick = onTab)
-        TextButton(text = "Esc", onClick = { onSpecial(byteArrayOf(0x1B)) })
-        TextButton(text = "↑", onClick = { onSpecial(arrowKey('A')) })
-        TextButton(text = "↓", onClick = { onSpecial(arrowKey('B')) })
-        TextButton(text = "→", onClick = { onSpecial(arrowKey('C')) })
-        TextButton(text = "←", onClick = { onSpecial(arrowKey('D')) })
-        TextButton(text = "清屏", onClick = onClear)
+        KeyChip(onClick = onCollapse) {
+            Icon(
+                imageVector = collapseIcon,
+                contentDescription = "收起快捷键",
+                tint = MiuixTheme.colorScheme.onSurface,
+                modifier = Modifier.size(16.dp).rotate(-90f)
+            )
+        }
+        KeyChip("Esc") { onSpecial(byteArrayOf(0x1B)) }
+        KeyChip("Tab", onTab)
+        KeyChip("^C", onInterrupt)
+        KeyChip("^D") { onSpecial(byteArrayOf(0x04)) }
+        KeyChip("^Z") { onSpecial(byteArrayOf(0x1A)) }
+        KeyChip("↑") { onSpecial(arrowKey('A')) }
+        KeyChip("↓") { onSpecial(arrowKey('B')) }
+        KeyChip("←") { onSpecial(arrowKey('D')) }
+        KeyChip("→") { onSpecial(arrowKey('C')) }
+        KeyChip("清屏", onClear)
+    }
+}
+
+@Composable
+private fun KeyChip(label: String, onClick: () -> Unit) {
+    KeyChip(onClick = onClick) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontFamily = FontFamily.Monospace,
+            color = MiuixTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun KeyChip(onClick: () -> Unit, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .widthIn(min = 38.dp)
+            .clip(shape)
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
     }
 }
 
