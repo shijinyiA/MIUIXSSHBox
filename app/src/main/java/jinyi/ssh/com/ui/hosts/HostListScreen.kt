@@ -3,8 +3,8 @@ package jinyi.ssh.com.ui.hosts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,9 +33,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jinyi.ssh.com.data.AppContainer
 import jinyi.ssh.com.data.model.AuthType
 import jinyi.ssh.com.data.model.HostProfile
+import jinyi.ssh.com.ui.shell.AppBarIconButton
 import jinyi.ssh.com.ui.shell.AppCard
+import jinyi.ssh.com.ui.shell.AppDialog
+import jinyi.ssh.com.ui.shell.AppDialogButton
+import jinyi.ssh.com.ui.shell.AppDialogButtonRole
 import jinyi.ssh.com.ui.shell.AppScreenScaffold
 import jinyi.ssh.com.ui.shell.LocalAppSkin
+import jinyi.ssh.com.ui.shell.pageScrollModifiers
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -46,18 +48,19 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Play
-import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.Computer
+import top.yukonga.miuix.kmp.icon.symbol.Delete
+import top.yukonga.miuix.kmp.icon.symbol.Play
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
-import top.yukonga.miuix.kmp.utils.scrollEndHaptic
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val hostTimeFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
 
 @Composable
 fun HostListScreen(
@@ -68,31 +71,70 @@ fun HostListScreen(
 ) {
     val hosts by container.hostRepository.observeHosts()
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val sessionState by container.sessionManager.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var pendingDelete by remember { mutableStateOf<HostProfile?>(null) }
     val hideAddress = LocalAppSkin.current.hideHostAddress
     val locations by container.ipLocationRepository.locations.collectAsStateWithLifecycle()
 
+    val addIcon = remember { MiuixIcons.Symbol.Add.toImageVector() }
+    val computerIcon = remember { MiuixIcons.Symbol.Computer.toImageVector() }
+    val playIcon = remember { MiuixIcons.Symbol.Play.toImageVector() }
+    val deleteIcon = remember { MiuixIcons.Symbol.Delete.toImageVector() }
+
     LaunchedEffect(hosts) {
         hosts.forEach { container.ipLocationRepository.lookup(it.host) }
     }
 
+    val activeHostId = if (sessionState.connected) sessionState.hostId else null
+    val subtitle = when {
+        hosts.isEmpty() -> "尚未添加服务器"
+        activeHostId != null -> "${hosts.size} 台服务器 · 1 个活跃会话"
+        else -> "${hosts.size} 台服务器"
+    }
+
     AppScreenScaffold(
         title = "SSHbox",
-        subtitle = if (hosts.isEmpty()) "尚未添加服务器" else "${hosts.size} 台服务器",
+        subtitle = subtitle,
         applyBottomInset = false,
         actions = {
-            IconButton(onClick = onAdd) {
-                Icon(MiuixIcons.Add, contentDescription = "添加主机")
+            AppBarIconButton(onClick = onAdd) {
+                Icon(addIcon, contentDescription = "添加主机")
+            }
+        },
+        dialogs = {
+            val target = pendingDelete
+            AppDialog(
+                show = target != null,
+                title = "删除主机",
+                summary = target?.let { "确定删除「${it.name}」吗？保存的密码也会一并清除。" },
+                onDismissRequest = { pendingDelete = null }
+            ) {
+                Row {
+                    AppDialogButton(
+                        text = "取消",
+                        onClick = { pendingDelete = null },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.size(12.dp))
+                    AppDialogButton(
+                        text = "删除",
+                        role = AppDialogButtonRole.Destructive,
+                        onClick = {
+                            val victim = target
+                            pendingDelete = null
+                            if (victim != null) scope.launch { container.hostRepository.delete(victim.id) }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     ) { padding, scrollBehavior ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxHeight()
-                .scrollEndHaptic()
-                .overScrollVertical()
-                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .pageScrollModifiers(showTopAppBar = true, topAppBarScrollBehavior = scrollBehavior)
                 .padding(horizontal = 12.dp),
             contentPadding = padding,
             overscrollEffect = null,
@@ -108,7 +150,7 @@ fun HostListScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Dns,
+                                imageVector = computerIcon,
                                 contentDescription = null,
                                 tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.4f),
                                 modifier = Modifier.size(64.dp)
@@ -129,7 +171,6 @@ fun HostListScreen(
                     }
                 }
             } else {
-                // Compact stat row, mirroring SukiSU's home-screen counters.
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -141,8 +182,9 @@ fun HostListScreen(
                             modifier = Modifier.weight(1f)
                         )
                         StatCard(
-                            label = "已连接过",
-                            value = hosts.count { it.lastConnectedAt != null }.toString(),
+                            label = if (activeHostId != null) "活跃会话" else "已连接过",
+                            value = if (activeHostId != null) "1" else hosts.count { it.lastConnectedAt != null }.toString(),
+                            accentColor = if (activeHostId != null) Color(0xFF36D167) else MiuixTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -151,8 +193,11 @@ fun HostListScreen(
                 items(hosts, key = { it.id }) { host ->
                     HostCard(
                         host = host,
+                        isActive = host.id == activeHostId,
                         hideAddress = hideAddress,
                         region = locations[host.host]?.region,
+                        playIcon = playIcon,
+                        deleteIcon = deleteIcon,
                         onOpen = { onOpen(host.id) },
                         onConnect = { onConnect(host.id) },
                         onDelete = { pendingDelete = host }
@@ -162,39 +207,16 @@ fun HostListScreen(
             item { Spacer(Modifier.height(12.dp)) }
         }
     }
-
-    val target = pendingDelete
-    OverlayDialog(
-        show = target != null,
-        title = "删除主机",
-        summary = target?.let { "确定删除「${it.name}」吗？保存的密码也会一并清除。" },
-        onDismissRequest = { pendingDelete = null }
-    ) {
-        Row {
-            TextButton(
-                text = "取消",
-                onClick = { pendingDelete = null },
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.size(12.dp))
-            TextButton(
-                text = "删除",
-                onClick = {
-                    val victim = target
-                    pendingDelete = null
-                    if (victim != null) scope.launch { container.hostRepository.delete(victim.id) }
-                },
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
 }
 
 @Composable
 private fun HostCard(
     host: HostProfile,
+    isActive: Boolean,
     hideAddress: Boolean,
     region: String?,
+    playIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    deleteIcon: androidx.compose.ui.graphics.vector.ImageVector,
     onOpen: () -> Unit,
     onConnect: () -> Unit,
     onDelete: () -> Unit
@@ -203,7 +225,6 @@ private fun HostCard(
         BasicComponent(
             title = host.name,
             summary = if (hideAddress) {
-                // The note is user-provided and intentionally non-sensitive.
                 host.note.ifBlank { "地址已隐藏" }
             } else {
                 "${host.username}@${host.host}:${host.port}"
@@ -214,10 +235,10 @@ private fun HostCard(
                         .padding(end = 14.dp)
                         .size(10.dp)
                         .background(
-                            color = if (host.lastConnectedAt != null) {
-                                Color(0xFF36D167)
-                            } else {
-                                MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.5f)
+                            color = when {
+                                isActive -> Color(0xFF36D167)
+                                host.lastConnectedAt != null -> MiuixTheme.colorScheme.primary
+                                else -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
                             },
                             shape = CircleShape
                         )
@@ -225,13 +246,12 @@ private fun HostCard(
             },
             endActions = {
                 IconButton(onClick = onConnect) {
-                    Icon(MiuixIcons.Play, contentDescription = "连接终端")
+                    Icon(playIcon, contentDescription = "连接终端")
                 }
                 IconButton(onClick = onDelete) {
-                    Icon(MiuixIcons.Delete, contentDescription = "删除")
+                    Icon(deleteIcon, contentDescription = "删除")
                 }
-            },
-            onClick = onOpen
+            }
         )
         HorizontalDivider()
         Row(
@@ -242,7 +262,6 @@ private fun HostCard(
         ) {
             val auth = if (host.authType == AuthType.PRIVATE_KEY) "密钥认证" else "密码认证"
             Text(
-                // The region resolves asynchronously and simply appears once it lands.
                 text = if (region != null) "$auth · $region" else auth,
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -251,20 +270,24 @@ private fun HostCard(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = host.lastConnectedAt?.let { "上次连接 ${formatTime(it)}" } ?: "尚未连接",
+                text = when {
+                    isActive -> "会话运行中"
+                    host.lastConnectedAt != null -> "上次连接 ${formatTime(host.lastConnectedAt)}"
+                    else -> "尚未连接"
+                },
                 style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                color = if (isActive) Color(0xFF36D167) else MiuixTheme.colorScheme.onSurfaceVariantSummary
             )
         }
     }
 }
 
-/** SukiSU-style mini counter: a small label above a large number. */
 @Composable
 private fun StatCard(
     label: String,
     value: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    accentColor: Color = MiuixTheme.colorScheme.onSurface
 ) {
     AppCard(modifier = modifier) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -277,12 +300,12 @@ private fun StatCard(
             Text(
                 text = value,
                 fontSize = 26.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                color = accentColor
             )
         }
     }
 }
 
-private val timeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-
-private fun formatTime(epochMillis: Long): String = timeFormat.format(Date(epochMillis))
+private fun formatTime(epochMillis: Long): String =
+    hostTimeFormatter.format(Instant.ofEpochMilli(epochMillis))

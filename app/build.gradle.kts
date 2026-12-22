@@ -1,9 +1,9 @@
 // `java` alone resolves to the JavaPluginExtension inside a Kotlin build script.
+import java.io.File
 import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -16,15 +16,16 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "jinyi.ssh.com"
-    // Use complete local platform (android-35). android-36 was incomplete on this machine.
-    compileSdk = 35
+    // MIUIX 0.9.5-rc06 AAR metadata requires android-37.2.
+    compileSdk = 37
+    compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "jinyi.ssh.com"
         minSdk = 33
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        targetSdk = 37
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     signingConfigs {
@@ -53,8 +54,9 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        // miuix-nav's inline entry DSL is compiled for JVM 21.
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     // lintVitalRelease pulls its own toolchain from Maven Central and blocks packaging when the
@@ -85,19 +87,11 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
     }
 }
 
-// MIUIX 0.9.3 AAR metadata wants compileSdk 36 / newer AGP.
-// Disable those checks so Studio can build with the complete android-35 SDK.
-tasks.configureEach {
-    if (name.contains("AarMetadata", ignoreCase = true)) {
-        enabled = false
-    }
-}
-
-// After assemble*, copy the APK to D:\miuixssh\apk\ for easy finding.
+// After assemble*, copy the APK to ./apk/ for easy finding.
 // Reading the variant's APK artifact (rather than scanning build/outputs/apk) keeps the task
 // dependencies explicit, so androidTest packaging into the same folder can't trip Gradle up.
 val exportApkDir = rootProject.layout.projectDirectory.dir("apk")
@@ -116,7 +110,7 @@ androidComponents {
             eachFile { path = "SSHbox-$variantName.apk" }
             duplicatesStrategy = DuplicatesStrategy.INCLUDE
             doLast {
-                println("APK exported to: ${exportApkDir.asFile.absolutePath}\\SSHbox-$variantName.apk")
+                println("APK exported to: ${File(exportApkDir.asFile, "SSHbox-$variantName.apk").absolutePath}")
             }
         }
         afterEvaluate {
@@ -126,35 +120,42 @@ androidComponents {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
 
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    // Pin navigation to avoid navigationevent requiring AGP 8.9+/compileSdk 36
-    implementation("androidx.navigation:navigation-compose:2.7.7")
+    implementation("androidx.core:core-ktx:1.19.0")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material:material-icons-extended")
 
-    val miuix = "0.9.3"
+    val miuix = "0.9.5-rc06"
+    implementation("top.yukonga.miuix.kmp:miuix-core-android:$miuix")
     implementation("top.yukonga.miuix.kmp:miuix-ui-android:$miuix")
+    implementation("top.yukonga.miuix.kmp:miuix-material-android:$miuix")
     implementation("top.yukonga.miuix.kmp:miuix-blur-android:$miuix")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-android:$miuix")
+    implementation("top.yukonga.miuix.kmp:miuix-glass-android:$miuix")
+    implementation("top.yukonga.miuix.kmp:miuix-nav-android:$miuix")
     implementation("top.yukonga.miuix.kmp:miuix-preference-android:$miuix")
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:$miuix")
+    implementation("top.yukonga.miuix.kmp:miuix-squircle-android:$miuix")
 
-    implementation("androidx.datastore:datastore-preferences:1.1.1")
+    implementation("androidx.datastore:datastore-preferences:1.1.7")
     implementation("io.coil-kt:coil-compose:2.7.0")
 
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
     implementation("com.hierynomus:sshj:0.39.0")
+    implementation("net.i2p.crypto:eddsa:0.3.0")
     implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20231013")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

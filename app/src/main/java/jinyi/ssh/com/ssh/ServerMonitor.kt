@@ -2,6 +2,7 @@ package jinyi.ssh.com.ssh
 
 import jinyi.ssh.com.data.repo.HostRepository
 import jinyi.ssh.com.data.repo.KeyRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import net.schmizz.sshj.SSHClient
+import java.util.concurrent.atomic.AtomicReference
 
 data class MonitorState(
     val hostId: Long? = null,
@@ -38,15 +40,20 @@ class ServerMonitor(
     val state: StateFlow<MonitorState> = _state.asStateFlow()
 
     private val parser = MetricsParser()
-    private var client: SSHClient? = null
+    private val clientRef = AtomicReference<SSHClient?>(null)
     private var pollJob: Job? = null
 
     fun start(hostId: Long) {
         if (_state.value.hostId == hostId && pollJob?.isActive == true) return
+        restart(hostId)
+    }
+
+    fun restart(hostId: Long) {
         stop()
         parser.reset()
         _state.value = MonitorState(hostId = hostId, connecting = true)
         pollJob = scope.launch {
+            var opened: SSHClient? = null
             try {
                 val profile = hostRepository.getHost(hostId, includeSecrets = true)
                     ?: error("主机不存在")
@@ -57,27 +64,46 @@ class ServerMonitor(
                     )
                 }
                 val ssh = openSshClient(profile, keyRepository)
-                client = ssh
+                opened = ssh
+                if (!isActive) {
+                    closeClientBlocking(ssh)
+                    return@launch
+                }
+                clientRef.getAndSet(ssh)?.let(::closeClientBlocking)
                 _state.update { it.copy(connecting = false, connected = true, error = null) }
 
                 while (isActive) {
-                    val raw = runCatching { ssh.execCapture(METRICS_COMMAND) }
-                    raw.onSuccess { text ->
-                        val metrics = parser.parse(text)
+                    val raw = try {
+                        ssh.execCapture(METRICS_COMMAND)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        _state.update { it.copy(error = t.message ?: "采集失败") }
+                        if (!ssh.isConnected) {
+                            throw t
+                        }
+                        null
+                    }
+                    if (raw != null) {
+                        val metrics = parser.parse(raw)
                         _state.update { it.copy(metrics = metrics, error = null, connected = true) }
-                    }.onFailure { failure ->
-                        _state.update { it.copy(error = failure.message ?: "采集失败") }
                     }
                     delay(POLL_INTERVAL_MS)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
-                closeClient()
+                closeClientBlocking(clientRef.getAndSet(null) ?: opened)
                 _state.update {
                     it.copy(
                         connecting = false,
                         connected = false,
                         error = t.message ?: "连接失败"
                     )
+                }
+            } finally {
+                if (opened != null && clientRef.compareAndSet(opened, null)) {
+                    closeClientBlocking(opened)
                 }
             }
         }
@@ -86,15 +112,17 @@ class ServerMonitor(
     fun stop() {
         pollJob?.cancel()
         pollJob = null
-        closeClient()
+        val stale = clientRef.getAndSet(null)
+        if (stale != null) {
+            scope.launch { closeClientBlocking(stale) }
+        }
         _state.update { it.copy(connected = false, connecting = false) }
     }
 
-    private fun closeClient() {
-        val current = client ?: return
-        client = null
-        runCatching { current.disconnect() }
-        runCatching { current.close() }
+    private fun closeClientBlocking(target: SSHClient?) {
+        target ?: return
+        runCatching { target.disconnect() }
+        runCatching { target.close() }
     }
 
     private companion object {

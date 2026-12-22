@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -15,19 +16,19 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 
 /**
- * Edge-to-edge app background. A custom wallpaper is cropped to fill the whole window; otherwise
- * the plain theme background is used so light/dark mode is the only colour choice.
+ * Edge-to-edge app background. A custom wallpaper fills the whole window; otherwise
+ * the theme surface color is used.
  */
 @Composable
 fun AppBackground(
     wallpaperPath: String?,
+    hasWallpaper: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val background = MiuixTheme.colorScheme.background
-    val wallpaperFile = wallpaperPath
-        ?.takeIf { it.isNotBlank() }
-        ?.let(::File)
-        ?.takeIf { it.exists() }
+    val background = MiuixTheme.colorScheme.surface
+    val wallpaperFile = remember(wallpaperPath, hasWallpaper) {
+        if (hasWallpaper && !wallpaperPath.isNullOrBlank()) File(wallpaperPath) else null
+    }
 
     Box(
         modifier = modifier

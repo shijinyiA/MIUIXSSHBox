@@ -18,33 +18,77 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import jinyi.ssh.com.BuildConfig
 import jinyi.ssh.com.data.model.AppearancePreferences
+import jinyi.ssh.com.data.model.BottomBarStyle
+import jinyi.ssh.com.theme.LocalOs4Ui
 import jinyi.ssh.com.theme.MODE_DARK
 import jinyi.ssh.com.theme.MODE_LIGHT
-import jinyi.ssh.com.theme.isDarkMode
+import jinyi.ssh.com.theme.MODE_MONET_DARK
+import jinyi.ssh.com.theme.MODE_MONET_LIGHT
+import jinyi.ssh.com.theme.MODE_MONET_SYSTEM
+import jinyi.ssh.com.theme.MODE_SYSTEM
+import jinyi.ssh.com.ui.component.animation.FoldUnder
 import jinyi.ssh.com.ui.shell.AppCard
+import jinyi.ssh.com.ui.shell.AppDropdownPreference
 import jinyi.ssh.com.ui.shell.AppScreenScaffold
 import jinyi.ssh.com.ui.shell.InfoRow
+import jinyi.ssh.com.ui.shell.LocalAppSkin
+import jinyi.ssh.com.ui.shell.pageScrollModifiers
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
-import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import java.util.Locale
 
 private val SectionMargin = PaddingValues(16.dp, 4.dp)
+
+private val UI_STYLES = listOf("HyperOS 4 玻璃", "HyperOS 3 经典")
+
+private val COLOR_MODE_LABELS = listOf(
+    "跟随系统",
+    "浅色",
+    "深色",
+    "莫奈 · 跟随系统",
+    "莫奈 · 浅色",
+    "莫奈 · 深色"
+)
+
+private val COLOR_MODE_KEYS = listOf(
+    MODE_SYSTEM,
+    MODE_LIGHT,
+    MODE_DARK,
+    MODE_MONET_SYSTEM,
+    MODE_MONET_LIGHT,
+    MODE_MONET_DARK
+)
+
+private val BOTTOM_BAR_LABELS = listOf(
+    "OS4 玻璃胶囊",
+    "液态玻璃",
+    "悬浮胶囊",
+    "经典底栏"
+)
+
+private val BOTTOM_BAR_VALUES = listOf(
+    BottomBarStyle.OS4_GLASS,
+    BottomBarStyle.LIQUID_GLASS,
+    BottomBarStyle.FLOATING_CAPSULE,
+    BottomBarStyle.CLASSIC_BAR
+)
 
 private data class Credit(val name: String, val summary: String, val url: String)
 
 private val OPEN_SOURCE = listOf(
-    Credit("compose-miuix-ui", "HyperOS 风格的 Compose 组件库", "https://github.com/miuix-kotlin-multiplatform/miuix"),
+    Credit("compose-miuix-ui", "HyperOS 风格 Compose 组件库 (0.9.5-rc06)", "https://github.com/compose-miuix-ui/miuix"),
+    Credit("HyperMusicCover", "OS4 玻璃、液态玻璃与动画设计参考", "https://github.com/zyl6932/HyperMusicCover"),
+    Credit("HyperCeiler", "悬浮胶囊与底栏交互设计参考", "https://github.com/ReChronoRain/HyperCeiler"),
     Credit("sshj", "SSH / SFTP 协议实现", "https://github.com/hierynomus/sshj"),
     Credit("Bouncy Castle", "密钥生成与加解密", "https://github.com/bcgit/bc-java"),
     Credit("Coil", "壁纸图片加载", "https://github.com/coil-kt/coil"),
@@ -57,6 +101,9 @@ fun AppearanceSettingsScreen(
     preferences: AppearancePreferences
 ) {
     val uriHandler = LocalUriHandler.current
+    val skin = LocalAppSkin.current
+    val os4Ui = LocalOs4Ui.current
+    val os4Supported = remember { isRuntimeShaderSupported() }
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -65,77 +112,116 @@ fun AppearanceSettingsScreen(
 
     AppScreenScaffold(
         title = "设置",
-        subtitle = "外观与项目信息",
+        subtitle = "外观、动效与项目信息",
         applyBottomInset = false
     ) { padding, scrollBehavior ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxHeight()
-                .scrollEndHaptic()
-                .overScrollVertical()
-                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .pageScrollModifiers(showTopAppBar = true, topAppBarScrollBehavior = scrollBehavior)
                 .padding(horizontal = 12.dp),
             contentPadding = padding,
             overscrollEffect = null,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item { SmallTitle(text = "背景", insideMargin = SectionMargin) }
+            item { SmallTitle(text = "外观与主题", insideMargin = SectionMargin) }
             item {
                 AppCard {
                     Column {
-                        SwitchPreference(
-                            title = "深色模式",
-                            summary = "默认背景仅提供浅色与深色",
-                            checked = isDarkMode(preferences.colorSchemeMode),
-                            onCheckedChange = { dark ->
-                                appearanceVm.setColorSchemeMode(if (dark) MODE_DARK else MODE_LIGHT)
+                        if (os4Supported) {
+                            AppDropdownPreference(
+                                title = "界面风格",
+                                items = UI_STYLES,
+                                selectedIndex = if (preferences.useOs4Ui) 0 else 1,
+                                onSelectedIndexChange = { appearanceVm.setUseOs4Ui(it == 0) }
+                            )
+                            HorizontalDivider()
+                        }
+
+                        val colorIndex = COLOR_MODE_KEYS.indexOf(preferences.colorSchemeMode).coerceAtLeast(0)
+                        AppDropdownPreference(
+                            title = "配色模式",
+                            items = COLOR_MODE_LABELS,
+                            selectedIndex = colorIndex,
+                            onSelectedIndexChange = { idx ->
+                                appearanceVm.setColorSchemeMode(COLOR_MODE_KEYS[idx])
                             }
                         )
                         HorizontalDivider()
-                        ArrowPreference(
-                            title = "自定义壁纸",
-                            summary = if (preferences.wallpaperUri.isNullOrBlank()) {
-                                "未设置，使用纯色背景"
-                            } else {
-                                "已设置，全屏铺满显示"
-                            },
-                            onClick = { picker.launch("image/*") }
+
+                        val barIndex = BOTTOM_BAR_VALUES.indexOf(preferences.bottomBarStyle).coerceAtLeast(0)
+                        AppDropdownPreference(
+                            title = "底栏样式",
+                            items = BOTTOM_BAR_LABELS,
+                            selectedIndex = barIndex,
+                            onSelectedIndexChange = { idx ->
+                                appearanceVm.setBottomBarStyle(BOTTOM_BAR_VALUES[idx])
+                            }
                         )
-                        HorizontalDivider()
-                        ArrowPreference(
-                            title = "清除壁纸",
-                            summary = "恢复浅色 / 深色纯色背景",
-                            onClick = { appearanceVm.clearWallpaper() }
-                        )
+
+                        FoldUnder(visible = os4Ui) {
+                            Column {
+                                HorizontalDivider()
+                                SwitchPreference(
+                                    title = "卡片玻璃质感",
+                                    summary = "为 OS4 卡片绘制高光描边与投影",
+                                    checked = preferences.cardGlass,
+                                    onCheckedChange = { appearanceVm.setCardGlass(it) }
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            item { SmallTitle(text = "毛玻璃", insideMargin = SectionMargin) }
+            item { SmallTitle(text = "背景与模糊", insideMargin = SectionMargin) }
             item {
                 AppCard {
                     Column {
+                        ArrowPreference(
+                            title = "自定义壁纸",
+                            summary = if (skin.hasWallpaper) {
+                                "已设置，全屏铺满显示"
+                            } else {
+                                "未设置，使用纯色背景"
+                            },
+                            onClick = { picker.launch("image/*") }
+                        )
+                        FoldUnder(visible = skin.hasWallpaper) {
+                            Column {
+                                HorizontalDivider()
+                                ArrowPreference(
+                                    title = "清除壁纸",
+                                    summary = "恢复纯色主题背景",
+                                    onClick = { appearanceVm.clearWallpaper() }
+                                )
+                            }
+                        }
+                        HorizontalDivider()
                         SwitchPreference(
-                            title = "毛玻璃效果",
+                            title = "实时毛玻璃",
                             summary = "顶栏与底栏实时模糊其下滚动的内容",
                             checked = preferences.glassEnabled,
                             onCheckedChange = { appearanceVm.setGlassEnabled(it) }
                         )
-                        HorizontalDivider()
-                        SettingSlider(
-                            value = preferences.blurRadius,
-                            valueRange = 8f..80f,
-                            enabled = preferences.glassEnabled,
-                            label = { "模糊半径  ${it.toInt()} dp" },
-                            onCommit = { appearanceVm.setBlurRadius(it) }
-                        )
-                        HorizontalDivider()
-                        SettingSlider(
-                            value = preferences.glassAlpha,
-                            valueRange = 0.05f..0.55f,
-                            label = { "玻璃浓度  ${"%.2f".format(it)}" },
-                            onCommit = { appearanceVm.setGlassAlpha(it) }
-                        )
+                        FoldUnder(visible = preferences.glassEnabled) {
+                            Column {
+                                HorizontalDivider()
+                                SettingSlider(
+                                    value = preferences.blurRadius,
+                                    valueRange = 8f..64f,
+                                    label = { "模糊半径  ${it.toInt()} dp" },
+                                    onCommit = { appearanceVm.setBlurRadius(it) }
+                                )
+                                HorizontalDivider()
+                                SettingSlider(
+                                    value = preferences.glassAlpha,
+                                    valueRange = 0.05f..0.55f,
+                                    label = { String.format(Locale.US, "玻璃浓度  %.2f", it) },
+                                    onCommit = { appearanceVm.setGlassAlpha(it) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -163,7 +249,7 @@ fun AppearanceSettingsScreen(
                         )
                         InfoRow(
                             title = "设计语言",
-                            value = "Miuix",
+                            value = if (os4Ui) "Miuix · HyperOS 4 玻璃" else "Miuix · HyperOS 3 经典",
                             bottomPadding = 0.dp
                         )
                     }
@@ -203,8 +289,7 @@ fun AppearanceSettingsScreen(
 }
 
 /**
- * Slider that keeps the dragged value locally and only persists it once the gesture ends; writing
- * to DataStore on every frame of a drag stalls the whole UI thread.
+ * Slider that keeps the dragged value locally and persists only once the gesture ends.
  */
 @Composable
 private fun SettingSlider(

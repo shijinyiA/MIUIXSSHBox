@@ -1,5 +1,7 @@
 package jinyi.ssh.com.ssh
 
+import java.util.Locale
+
 data class DiskUsage(
     val filesystem: String,
     val mount: String,
@@ -78,9 +80,8 @@ internal class MetricsParser {
         previousNet = null
     }
 
-    fun parse(raw: String): ServerMetrics {
+    fun parse(raw: String, nowMs: Long = System.currentTimeMillis()): ServerMetrics {
         val sections = splitSections(raw)
-        val now = System.currentTimeMillis()
 
         val cpuSample = parseCpuSample(sections["STAT"])
         val cpuPercent = cpuSample?.let { current ->
@@ -96,18 +97,18 @@ internal class MetricsParser {
         }
         if (cpuSample != null) previousCpu = cpuSample
 
-        val netTotals = parseNetTotals(sections["NET"])
+        val netTotals = parseNetTotals(sections["NET"], nowMs)
         var rxRate: Long? = null
         var txRate: Long? = null
         if (netTotals != null) {
             previousNet?.let { previous ->
-                val elapsed = (now - previous.atMs).coerceAtLeast(1L)
+                val elapsed = (nowMs - previous.atMs).coerceAtLeast(1L)
                 if (netTotals.rx >= previous.rx && netTotals.tx >= previous.tx) {
                     rxRate = (netTotals.rx - previous.rx) * 1000L / elapsed
                     txRate = (netTotals.tx - previous.tx) * 1000L / elapsed
                 }
             }
-            previousNet = NetSample(netTotals.rx, netTotals.tx, now)
+            previousNet = NetSample(netTotals.rx, netTotals.tx, nowMs)
         }
 
         val mem = parseMeminfo(sections["MEM"])
@@ -137,7 +138,7 @@ internal class MetricsParser {
             netTxTotal = netTotals?.tx ?: 0L,
             processCount = sections["PROCS"].orEmpty().trim().toIntOrNull() ?: 0,
             loggedInUsers = sections["USERS"].orEmpty().trim().toIntOrNull() ?: 0,
-            timestampMs = now
+            timestampMs = nowMs
         )
     }
 
@@ -147,10 +148,11 @@ internal class MetricsParser {
         val buffer = StringBuilder()
         raw.lineSequence().forEach { line ->
             val trimmed = line.trim()
-            if (trimmed.startsWith("@@")) {
+            val candidate = if (trimmed.startsWith("@@")) trimmed.removePrefix("@@") else null
+            if (candidate != null && candidate in KNOWN_SECTIONS) {
                 current?.let { result[it] = buffer.toString() }
                 buffer.setLength(0)
-                current = trimmed.removePrefix("@@")
+                current = candidate
             } else {
                 buffer.append(line).append('\n')
             }
@@ -218,7 +220,7 @@ internal class MetricsParser {
             .toList()
     }
 
-    private fun parseNetTotals(text: String?): NetSample? {
+    private fun parseNetTotals(text: String?, nowMs: Long): NetSample? {
         if (text.isNullOrBlank()) return null
         var rx = 0L
         var tx = 0L
@@ -233,10 +235,14 @@ internal class MetricsParser {
             tx += transmitted
             matched = true
         }
-        return if (matched) NetSample(rx, tx, System.currentTimeMillis()) else null
+        return if (matched) NetSample(rx, tx, nowMs) else null
     }
 
     private companion object {
+        val KNOWN_SECTIONS = setOf(
+            "HOST", "OS", "KERNEL", "ARCH", "UPTIME", "LOAD", "CPUMODEL",
+            "CORES", "STAT", "MEM", "DISK", "NET", "PROCS", "USERS", "END"
+        )
         val IGNORED_FILESYSTEMS = setOf("tmpfs", "devtmpfs", "overlay", "shm", "udev", "none")
         val IGNORED_MOUNT_PREFIXES = listOf("/sys", "/proc", "/dev", "/run", "/snap")
     }
@@ -254,7 +260,7 @@ fun formatBytes(bytes: Long): String {
     return if (value >= 100) {
         "${value.toInt()} ${units[index]}"
     } else {
-        String.format("%.1f %s", value, units[index])
+        String.format(Locale.US, "%.1f %s", value, units[index])
     }
 }
 

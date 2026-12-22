@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,18 +21,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jinyi.ssh.com.data.AppContainer
 import jinyi.ssh.com.data.model.AuthType
 import jinyi.ssh.com.data.model.HostProfile
+import jinyi.ssh.com.ui.component.animation.FoldUnder
+import jinyi.ssh.com.ui.shell.AppBarIconButton
 import jinyi.ssh.com.ui.shell.AppCard
+import jinyi.ssh.com.ui.shell.AppDropdownPreference
 import jinyi.ssh.com.ui.shell.AppScreenScaffold
+import jinyi.ssh.com.ui.shell.pageScrollModifiers
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -42,15 +45,14 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.ChevronBackward
-import top.yukonga.miuix.kmp.icon.extended.Hide
-import top.yukonga.miuix.kmp.icon.extended.Show
-import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.Hide
+import top.yukonga.miuix.kmp.icon.symbol.Show
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
-import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 private val SectionMargin = PaddingValues(16.dp, 4.dp)
+private val AUTH_OPTIONS = listOf("密码认证", "私钥认证")
 
 @Composable
 fun HostEditScreen(
@@ -69,9 +71,16 @@ fun HostEditScreen(
     var selectedKeyId by remember { mutableStateOf<Long?>(null) }
     var showPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var settled by remember { mutableStateOf(hostId == null) }
+
     val keys by container.keyRepository.observeKeys()
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
+
+    val backIcon = remember { MiuixIcons.Symbol.ChevronBackward.toImageVector() }
+    val hideIcon = remember { MiuixIcons.Symbol.Hide.toImageVector() }
+    val showIcon = remember { MiuixIcons.Symbol.Show.toImageVector() }
 
     LaunchedEffect(hostId) {
         if (hostId != null) {
@@ -86,23 +95,22 @@ fun HostEditScreen(
                 authIndex = if (existing.authType == AuthType.PRIVATE_KEY) 1 else 0
                 selectedKeyId = existing.keyId
             }
+            settled = true
         }
     }
 
     AppScreenScaffold(
         title = if (hostId == null) "添加主机" else "编辑主机",
         navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(MiuixIcons.ChevronBackward, contentDescription = "返回")
+            AppBarIconButton(onClick = onBack) {
+                Icon(backIcon, contentDescription = "返回")
             }
         }
     ) { padding, scrollBehavior ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxHeight()
-                .scrollEndHaptic()
-                .overScrollVertical()
-                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .pageScrollModifiers(showTopAppBar = true, topAppBarScrollBehavior = scrollBehavior)
                 .padding(horizontal = 12.dp),
             contentPadding = padding,
             overscrollEffect = null,
@@ -117,6 +125,7 @@ fun HostEditScreen(
                             onValueChange = { name = it },
                             label = "显示名称",
                             useLabelAsPlaceholder = true,
+                            singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(12.dp))
@@ -157,13 +166,14 @@ fun HostEditScreen(
             item {
                 AppCard {
                     Column {
-                        ArrowPreference(
+                        AppDropdownPreference(
                             title = "认证方式",
-                            summary = if (authIndex == 0) "密码" else "私钥",
-                            onClick = { authIndex = if (authIndex == 0) 1 else 0 }
+                            items = AUTH_OPTIONS,
+                            selectedIndex = authIndex,
+                            onSelectedIndexChange = { authIndex = it }
                         )
                         HorizontalDivider()
-                        if (authIndex == 0) {
+                        FoldUnder(visible = authIndex == 0, settled = settled) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 TextField(
                                     value = password,
@@ -179,7 +189,7 @@ fun HostEditScreen(
                                     trailingIcon = {
                                         IconButton(onClick = { showPassword = !showPassword }) {
                                             Icon(
-                                                imageVector = if (showPassword) MiuixIcons.Hide else MiuixIcons.Show,
+                                                imageVector = if (showPassword) hideIcon else showIcon,
                                                 contentDescription = "切换密码可见"
                                             )
                                         }
@@ -187,17 +197,18 @@ fun HostEditScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                        } else {
-                            val selected = keys.firstOrNull { it.id == selectedKeyId }
-                            ArrowPreference(
+                        }
+                        FoldUnder(visible = authIndex == 1, settled = settled) {
+                            val keyNames = keys.map { it.name }
+                            val selectedIndex = keys.indexOfFirst { it.id == selectedKeyId }.coerceAtLeast(0)
+                            AppDropdownPreference(
                                 title = "选择密钥",
-                                summary = selected?.name
-                                    ?: if (keys.isEmpty()) "请先在密钥页生成或导入" else "点击切换",
-                                onClick = {
-                                    if (keys.isNotEmpty()) {
-                                        val index = keys.indexOfFirst { it.id == selectedKeyId }
-                                        selectedKeyId = keys[(index + 1).coerceAtLeast(0) % keys.size].id
-                                    }
+                                items = if (keyNames.isEmpty()) listOf("暂无可用密钥") else keyNames,
+                                selectedIndex = selectedIndex,
+                                enabled = keys.isNotEmpty(),
+                                summary = if (keys.isEmpty()) "请先在密钥页生成或导入" else null,
+                                onSelectedIndexChange = { idx ->
+                                    selectedKeyId = keys.getOrNull(idx)?.id
                                 }
                             )
                         }
@@ -235,37 +246,47 @@ fun HostEditScreen(
                     TextButton(
                         text = "取消",
                         onClick = onBack,
+                        enabled = !saving,
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(12.dp))
                     TextButton(
-                        text = "保存",
+                        text = if (saving) "保存中..." else "保存",
                         colors = ButtonDefaults.textButtonColorsPrimary(),
+                        enabled = !saving,
                         onClick = {
+                            val parsedPort = port.toIntOrNull()
                             when {
                                 host.isBlank() || username.isBlank() -> error = "请填写主机与用户名"
+                                parsedPort == null || parsedPort !in 1..65535 -> error = "端口需在 1 ~ 65535 之间"
                                 authIndex == 1 && selectedKeyId == null -> error = "请选择私钥"
                                 else -> {
                                     error = null
+                                    saving = true
                                     scope.launch {
-                                        container.hostRepository.save(
-                                            HostProfile(
-                                                id = hostId ?: 0L,
-                                                name = name.ifBlank { host },
-                                                host = host,
-                                                port = port.toIntOrNull() ?: 22,
-                                                username = username,
-                                                authType = if (authIndex == 0) {
-                                                    AuthType.PASSWORD
-                                                } else {
-                                                    AuthType.PRIVATE_KEY
-                                                },
-                                                password = password.ifBlank { null },
-                                                keyId = selectedKeyId,
-                                                note = note
+                                        try {
+                                            container.hostRepository.save(
+                                                HostProfile(
+                                                    id = hostId ?: 0L,
+                                                    name = name.ifBlank { host },
+                                                    host = host,
+                                                    port = parsedPort,
+                                                    username = username,
+                                                    authType = if (authIndex == 0) {
+                                                        AuthType.PASSWORD
+                                                    } else {
+                                                        AuthType.PRIVATE_KEY
+                                                    },
+                                                    password = password.ifBlank { null },
+                                                    keyId = selectedKeyId,
+                                                    note = note
+                                                )
                                             )
-                                        )
-                                        onSaved()
+                                            onSaved()
+                                        } catch (t: Throwable) {
+                                            error = t.message ?: "保存失败"
+                                            saving = false
+                                        }
                                     }
                                 }
                             }

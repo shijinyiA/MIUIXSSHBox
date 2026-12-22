@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import jinyi.ssh.com.data.model.AppearancePreferences
+import jinyi.ssh.com.data.model.BottomBarStyle
 import jinyi.ssh.com.data.repo.AppearanceRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,8 +22,14 @@ class AppearanceViewModel(
     fun setGlassAlpha(alpha: Float) = viewModelScope.launch { repository.setGlassAlpha(alpha) }
     fun setColorSchemeMode(mode: String) = viewModelScope.launch { repository.setColorSchemeMode(mode) }
     fun setHideHostAddress(hide: Boolean) = viewModelScope.launch { repository.setHideHostAddress(hide) }
+    fun setUseOs4Ui(enabled: Boolean) = viewModelScope.launch { repository.setUseOs4Ui(enabled) }
+    fun setCardGlass(enabled: Boolean) = viewModelScope.launch { repository.setCardGlass(enabled) }
+    fun setBottomBarStyle(style: BottomBarStyle) = viewModelScope.launch { repository.setBottomBarStyle(style) }
     fun setWallpaper(uri: android.net.Uri) = viewModelScope.launch {
-        runCatching { repository.setWallpaperFromUri(uri) }
+        try {
+            repository.setWallpaperFromUri(uri)
+        } catch (_: Throwable) {
+        }
     }
     fun clearWallpaper() = viewModelScope.launch { repository.clearWallpaper() }
 
